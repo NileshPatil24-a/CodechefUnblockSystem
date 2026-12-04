@@ -1,0 +1,16 @@
+{
+  "name": "codechef-whatsapp-gateway",
+  "version": "1.0.0",
+  "description": "Multi-operator WhatsApp Web gateway for CodeChef Assessment Operations",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.1",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.34.8"
+  }
+}

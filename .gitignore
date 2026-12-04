@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+backend/.env
+backend/.secret.key
+backend/.jwt.secret
+
+# Virtual environments & dependencies
+myenv/
+**/node_modules/
+**/__pycache__/
+*.pyc
+
+# Local runtime data & sessions
+*.db
+*.sqlite*
+whatsapp-gateway/.wwebjs_auth/
+whatsapp-gateway/.wwebjs_cache/
+backend/playwright_profiles/
+backend/automation_artifacts/
+
+# Frontend build
+frontend/dist/
