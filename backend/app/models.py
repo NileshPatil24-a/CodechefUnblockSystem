@@ -47,6 +47,22 @@ class UserAllowedGroup(Base):
     )
 
 
+class UserContestCode(Base):
+    """Daily CodeChef contest codes entered by a support engineer (one per line)."""
+
+    __tablename__ = "user_contest_codes"
+    __table_args__ = (UniqueConstraint("user_id", "contest_code", name="uq_user_contest_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    contest_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class SupportOperator(Base):
     """A support team member who owns a dedicated WhatsApp session."""
 

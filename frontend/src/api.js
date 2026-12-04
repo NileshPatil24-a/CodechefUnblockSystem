@@ -75,6 +75,12 @@ export const api = {
   verifyCodeChef: () => request('/api/codechef/verify', { method: 'POST' }),
   openCodeChefBrowser: () => request('/api/codechef/login-browser', { method: 'POST' }),
   disconnectCodeChef: () => request('/api/codechef/disconnect', { method: 'POST' }),
+  getContestCodes: () => request('/api/codechef/contest-codes'),
+  saveContestCodes: (raw_text) =>
+    request('/api/codechef/contest-codes', {
+      method: 'PUT',
+      body: JSON.stringify({ raw_text }),
+    }),
   testUnblockStudent: (assessment_code, username, action = 'unblock') =>
     request('/api/codechef/test-unblock', {
       method: 'POST',

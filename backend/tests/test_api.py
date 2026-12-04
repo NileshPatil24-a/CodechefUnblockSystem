@@ -304,6 +304,34 @@ def test_whatsapp_group_checkbox_access_selection(monkeypatch):
         assert len(sel.json()["selected_groups"]) == 2
 
 
+def test_daily_contest_codes_textarea_save_and_fetch():
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        # Save multi-line contest codes (with duplicates & whitespace)
+        save = client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": " mitjava01 \nsvfymcajava\nMITJAVA01\nrcpit01 "},
+        )
+        assert save.status_code == 200
+        body = save.json()
+        assert body["saved_count"] == 3
+        assert body["contest_codes"] == ["MITJAVA01", "SVFYMCAJAVA", "RCPIT01"]
+        assert body["raw_text"] == "MITJAVA01\nSVFYMCAJAVA\nRCPIT01"
+        assert body["manage_urls"][0] == "https://www.codechef.com/manage/MITJAVA01?tab=assessment_users"
+
+        fetched = client.get("/api/codechef/contest-codes", headers=headers)
+        assert fetched.status_code == 200
+        assert fetched.json()["count"] == 3
+        assert fetched.json()["contest_codes"] == ["MITJAVA01", "SVFYMCAJAVA", "RCPIT01"]
+
+
+
 
 
 

@@ -21,6 +21,13 @@ export default function App() {
   const [groupsSaving, setGroupsSaving] = useState(false);
   const [groupsMsg, setGroupsMsg] = useState('');
   const [groupsErr, setGroupsErr] = useState('');
+  const [groupsVisible, setGroupsVisible] = useState(true);
+
+  const [contestText, setContestText] = useState('');
+  const [savedContestCodes, setSavedContestCodes] = useState([]);
+  const [contestSaving, setContestSaving] = useState(false);
+  const [contestMsg, setContestMsg] = useState('');
+  const [contestErr, setContestErr] = useState('');
 
   const [ccState, setCcState] = useState(null);
   const [ccUsername, setCcUsername] = useState('');
@@ -77,6 +84,16 @@ export default function App() {
       .listSelectedWhatsAppGroups()
       .then((res) => {
         if (active) setSavedGroups(res.selected_groups || []);
+      })
+      .catch(() => {});
+
+    api
+      .getContestCodes()
+      .then((res) => {
+        if (active) {
+          setContestText(res.raw_text || '');
+          setSavedContestCodes(res.contest_codes || []);
+        }
       })
       .catch(() => {});
 
@@ -165,6 +182,23 @@ export default function App() {
       setGroupsErr(err.message);
     } finally {
       setGroupsSaving(false);
+    }
+  }
+
+  async function handleSaveContestCodes(e) {
+    e.preventDefault();
+    setContestErr('');
+    setContestMsg('');
+    setContestSaving(true);
+    try {
+      const res = await api.saveContestCodes(contestText);
+      setContestText(res.raw_text || '');
+      setSavedContestCodes(res.contest_codes || []);
+      setContestMsg(`Saved ${res.saved_count} contest code(s) for today.`);
+    } catch (err) {
+      setContestErr(err.message);
+    } finally {
+      setContestSaving(false);
     }
   }
 
@@ -313,6 +347,11 @@ export default function App() {
     setGroupSearch('');
     setGroupsMsg('');
     setGroupsErr('');
+    setGroupsVisible(true);
+    setContestText('');
+    setSavedContestCodes([]);
+    setContestMsg('');
+    setContestErr('');
     setCcState(null);
     setCcUsername('');
     setCcPassword('');
@@ -498,17 +537,28 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setAllGroupsSelected(true)}
+                    onClick={() => setGroupsVisible((v) => !v)}
                   >
-                    Select All
+                    {groupsVisible ? 'Hide Groups' : 'Show Groups'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setAllGroupsSelected(false)}
-                  >
-                    Clear All
-                  </button>
+                  {groupsVisible && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setAllGroupsSelected(true)}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setAllGroupsSelected(false)}
+                      >
+                        Clear All
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="btn"
@@ -528,7 +578,17 @@ export default function App() {
               </p>
             )}
 
-            {waGroups.length > 0 && (
+            {waGroups.length > 0 && !groupsVisible && savedGroups.length > 0 && (
+              <div className="code-chip-row">
+                {savedGroups.map((g) => (
+                  <span key={g.group_jid} className="code-chip" style={{ color: 'var(--text)' }}>
+                    {g.group_name}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {waGroups.length > 0 && groupsVisible && (
               <>
                 <div className="field" style={{ marginTop: 12, marginBottom: 4 }}>
                   <input
@@ -564,6 +624,84 @@ export default function App() {
                     ))}
                 </div>
               </>
+            )}
+
+            <div className="section-divider" />
+
+            <div className="row-between">
+              <div>
+                <h3 style={{ margin: '0 0 3px', fontSize: '1.05rem' }}>
+                  Today&apos;s Contest Codes
+                </h3>
+                <div style={{ color: 'var(--muted)', fontSize: '0.86rem' }}>
+                  Enter daily CodeChef contest codes for your colleges (one per line).
+                </div>
+              </div>
+              <span className="badge badge-gray">
+                {savedContestCodes.length} saved
+              </span>
+            </div>
+
+            {contestErr && <div className="error-box" style={{ marginTop: 12 }}>{contestErr}</div>}
+            {contestMsg && (
+              <p style={{ color: 'var(--green)', marginTop: 12, marginBottom: 0, fontSize: '0.88rem', fontWeight: 600 }}>
+                {contestMsg}
+              </p>
+            )}
+
+            <form onSubmit={handleSaveContestCodes} style={{ marginTop: 12 }}>
+              <div className="field" style={{ marginBottom: 12 }}>
+                <label>Contest Codes</label>
+                <textarea
+                  className="contest-textarea"
+                  placeholder="Enter the contest codes on separate lines"
+                  value={contestText}
+                  onChange={(e) => {
+                    setContestText(e.target.value);
+                    setContestMsg('');
+                  }}
+                />
+              </div>
+
+              <div className="btn-row">
+                <button
+                  type="submit"
+                  className="btn"
+                  style={{ width: 'auto', padding: '9px 18px' }}
+                  disabled={contestSaving}
+                >
+                  {contestSaving ? 'Saving...' : 'Save Contest Codes'}
+                </button>
+                {contestText && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setContestText('');
+                      setContestMsg('');
+                    }}
+                  >
+                    Clear Text
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {savedContestCodes.length > 0 && (
+              <div className="code-chip-row">
+                {savedContestCodes.map((code) => (
+                  <a
+                    key={code}
+                    className="code-chip"
+                    href={`https://www.codechef.com/manage/${code}?tab=assessment_users`}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={`Open ${code} Manage Users`}
+                  >
+                    {code}
+                  </a>
+                ))}
+              </div>
             )}
           </div>
 

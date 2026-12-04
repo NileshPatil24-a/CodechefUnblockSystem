@@ -1,10 +1,11 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.automation.codechef import codechef_service
 from app.database import get_db
-from app.models import User
+from app.models import User, UserContestCode, get_assessment_url
 from app.services.auth import get_current_user
 from app.services.secrets import decrypt_secret, encrypt_secret
 
@@ -14,6 +15,10 @@ router = APIRouter(prefix="/api/codechef", tags=["CodeChef Login"])
 class CodeChefCredentialsPayload(BaseModel):
     codechef_username: str = Field(min_length=2, max_length=120)
     codechef_password: str = Field(min_length=1, max_length=128)
+
+
+class ContestCodesPayload(BaseModel):
+    raw_text: str = ""
 
 
 class CodeChefTestUnblockPayload(BaseModel):
@@ -138,6 +143,56 @@ async def disconnect_codechef(
         current_user,
         message="Disconnected CodeChef and cleared this Chrome profile.",
     )
+
+
+@router.get("/contest-codes")
+def get_contest_codes(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return daily contest codes entered by this support engineer."""
+    rows = (
+        db.query(UserContestCode)
+        .filter(UserContestCode.user_id == current_user.id)
+        .order_by(UserContestCode.id.asc())
+        .all()
+    )
+    codes = [r.contest_code for r in rows]
+    return {
+        "contest_codes": codes,
+        "raw_text": "\n".join(codes),
+        "count": len(codes),
+        "manage_urls": [get_assessment_url(c) for c in codes],
+    }
+
+
+@router.put("/contest-codes")
+def save_contest_codes(
+    payload: ContestCodesPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Save daily contest codes (one per line) for this support engineer."""
+    tokens = re.split(r"[\r\n,;\s]+", payload.raw_text or "")
+    seen: set[str] = set()
+    codes: list[str] = []
+    for tok in tokens:
+        clean = tok.strip().upper()
+        if len(clean) >= 2 and clean not in seen:
+            seen.add(clean)
+            codes.append(clean)
+
+    db.query(UserContestCode).filter(UserContestCode.user_id == current_user.id).delete()
+    for code in codes:
+        db.add(UserContestCode(user_id=current_user.id, contest_code=code))
+    db.commit()
+
+    return {
+        "saved_count": len(codes),
+        "contest_codes": codes,
+        "raw_text": "\n".join(codes),
+        "manage_urls": [get_assessment_url(c) for c in codes],
+    }
 
 
 @router.post("/test-unblock")
