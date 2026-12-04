@@ -8,6 +8,7 @@ from typing import Any, Callable, Coroutine
 
 from app.config import BASE_DIR, get_settings
 from app.models import get_assessment_url
+from playwright.async_api import async_playwright
 
 
 @dataclass
@@ -273,8 +274,6 @@ class CodeChefAutomationService:
     async def _live_launch_login_browser(
         self, resolved_dir: Path, target_url: str, cdp_port: int, lock_key: str
     ) -> None:
-        from playwright.async_api import async_playwright
-
         launch_args = [f"--remote-debugging-port={cdp_port}"]
         try:
             async with async_playwright() as p:
