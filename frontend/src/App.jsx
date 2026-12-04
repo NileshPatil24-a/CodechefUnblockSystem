@@ -14,6 +14,14 @@ export default function App() {
   const [waBusy, setWaBusy] = useState(false);
   const [waLoading, setWaLoading] = useState(false);
 
+  const [waGroups, setWaGroups] = useState([]);
+  const [savedGroups, setSavedGroups] = useState([]);
+  const [groupSearch, setGroupSearch] = useState('');
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsSaving, setGroupsSaving] = useState(false);
+  const [groupsMsg, setGroupsMsg] = useState('');
+  const [groupsErr, setGroupsErr] = useState('');
+
   const [ccState, setCcState] = useState(null);
   const [ccUsername, setCcUsername] = useState('');
   const [ccPassword, setCcPassword] = useState('');
@@ -65,6 +73,13 @@ export default function App() {
       })
       .catch(() => {});
 
+    api
+      .listSelectedWhatsAppGroups()
+      .then((res) => {
+        if (active) setSavedGroups(res.selected_groups || []);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
@@ -86,6 +101,72 @@ export default function App() {
 
     return () => clearInterval(timer);
   }, [user, waState]);
+
+  useEffect(() => {
+    if (!user || waState?.status !== 'ready') return;
+    if (waGroups.length > 0 || groupsLoading) return;
+    handleLoadGroups(true);
+  }, [user, waState?.status]);
+
+  async function handleLoadGroups(silent = false) {
+    if (!silent) {
+      setGroupsErr('');
+      setGroupsMsg('');
+    }
+    setGroupsLoading(true);
+    try {
+      const res = await api.listWhatsAppGroups();
+      setWaGroups(res.groups || []);
+      const selected = (res.groups || [])
+        .filter((g) => g.is_selected)
+        .map((g) => ({ group_jid: g.group_jid, group_name: g.group_name }));
+      setSavedGroups(selected);
+    } catch (err) {
+      if (!silent) setGroupsErr(err.message);
+    } finally {
+      setGroupsLoading(false);
+    }
+  }
+
+  function toggleGroupSelection(groupJid) {
+    setGroupsMsg('');
+    setWaGroups((prev) =>
+      prev.map((g) =>
+        g.group_jid === groupJid ? { ...g, is_selected: !g.is_selected } : g
+      )
+    );
+  }
+
+  function setAllGroupsSelected(selectedFlag) {
+    setGroupsMsg('');
+    const q = groupSearch.trim().toLowerCase();
+    setWaGroups((prev) =>
+      prev.map((g) => {
+        if (!q || g.group_name.toLowerCase().includes(q)) {
+          return { ...g, is_selected: selectedFlag };
+        }
+        return g;
+      })
+    );
+  }
+
+  async function handleSaveGroups() {
+    setGroupsErr('');
+    setGroupsMsg('');
+    setGroupsSaving(true);
+    try {
+      const selected = waGroups
+        .filter((g) => g.is_selected)
+        .map((g) => ({ group_jid: g.group_jid, group_name: g.group_name }));
+      const res = await api.saveWhatsAppGroups(selected);
+      setSavedGroups(res.selected_groups || []);
+      setGroupsMsg(`Saved access for ${res.saved_count} WhatsApp group(s).`);
+    } catch (err) {
+      setGroupsErr(err.message);
+    } finally {
+      setGroupsSaving(false);
+    }
+  }
 
   async function handleConnectWhatsApp() {
     setError('');
@@ -227,6 +308,11 @@ export default function App() {
     setToken('');
     setUser(null);
     setWaState(null);
+    setWaGroups([]);
+    setSavedGroups([]);
+    setGroupSearch('');
+    setGroupsMsg('');
+    setGroupsErr('');
     setCcState(null);
     setCcUsername('');
     setCcPassword('');
@@ -366,6 +452,118 @@ export default function App() {
               <p style={{ color: 'var(--green)', marginTop: 16, marginBottom: 0 }}>
                 Already connected{waState?.phone_number ? ` (${waState.phone_number})` : ''}. Ready for the next step.
               </p>
+            )}
+
+            <div className="section-divider" />
+
+            <div className="row-between">
+              <div>
+                <h3 style={{ margin: '0 0 3px', fontSize: '1.05rem' }}>
+                  Allowed WhatsApp Groups
+                </h3>
+                <div style={{ color: 'var(--muted)', fontSize: '0.86rem' }}>
+                  Check the WhatsApp groups you want to give bot access to.
+                </div>
+              </div>
+              <span className="badge badge-gray">
+                {waGroups.length > 0
+                  ? `${waGroups.filter((g) => g.is_selected).length} selected`
+                  : `${savedGroups.length} saved`}
+              </span>
+            </div>
+
+            {groupsErr && <div className="error-box" style={{ marginTop: 12 }}>{groupsErr}</div>}
+            {groupsMsg && (
+              <p style={{ color: 'var(--green)', marginTop: 12, marginBottom: 0, fontSize: '0.88rem', fontWeight: 600 }}>
+                {groupsMsg}
+              </p>
+            )}
+
+            <div className="btn-row" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={groupsLoading || !isConnected}
+                onClick={() => handleLoadGroups(false)}
+              >
+                {groupsLoading
+                  ? 'Loading Groups...'
+                  : waGroups.length > 0
+                    ? 'Refresh Groups'
+                    : 'Show All WhatsApp Groups'}
+              </button>
+
+              {waGroups.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setAllGroupsSelected(true)}
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setAllGroupsSelected(false)}
+                  >
+                    Clear All
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ width: 'auto', padding: '8px 18px' }}
+                    disabled={groupsSaving}
+                    onClick={handleSaveGroups}
+                  >
+                    {groupsSaving ? 'Saving...' : 'Save Selected Groups'}
+                  </button>
+                </>
+              )}
+            </div>
+
+            {!isConnected && (
+              <p style={{ color: 'var(--muted)', marginTop: 10, marginBottom: 0, fontSize: '0.85rem' }}>
+                Wait until WhatsApp status is <strong>already connected</strong> to load your groups.
+              </p>
+            )}
+
+            {waGroups.length > 0 && (
+              <>
+                <div className="field" style={{ marginTop: 12, marginBottom: 4 }}>
+                  <input
+                    placeholder="Search WhatsApp groups..."
+                    value={groupSearch}
+                    onChange={(e) => setGroupSearch(e.target.value)}
+                  />
+                </div>
+                <div className="group-list">
+                  {waGroups
+                    .filter((g) =>
+                      !groupSearch.trim()
+                        ? true
+                        : g.group_name.toLowerCase().includes(groupSearch.trim().toLowerCase())
+                    )
+                    .map((g) => (
+                      <label
+                        key={g.group_jid}
+                        className={`group-item ${g.is_selected ? 'selected' : ''}`}
+                      >
+                        <div className="group-item-left">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(g.is_selected)}
+                            onChange={() => toggleGroupSelection(g.group_jid)}
+                          />
+                          <span className="group-name">{g.group_name}</span>
+                        </div>
+                        <span className="group-meta">
+                          {g.participants_count ? `${g.participants_count} members` : ''}
+                        </span>
+                      </label>
+                    ))}
+                </div>
+              </>
             )}
           </div>
 

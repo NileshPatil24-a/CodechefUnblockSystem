@@ -253,5 +253,57 @@ def test_temporary_codechef_test_unblock_endpoint(monkeypatch):
         assert body["after_status"] == "unblocked"
 
 
+def test_whatsapp_group_checkbox_access_selection(monkeypatch):
+    from app.routers import whatsapp_connect
+
+    async def fake_get_groups(self, operator_key: str):
+        return [
+            {"group_jid": "111@g.us", "group_name": "MITWPU Support", "participants_count": 12},
+            {"group_jid": "222@g.us", "group_name": "Family Group", "participants_count": 8},
+            {"group_jid": "333@g.us", "group_name": "SVERI Support", "participants_count": 20},
+        ]
+
+    monkeypatch.setattr(whatsapp_connect.WhatsAppGatewayClient, "get_groups", fake_get_groups)
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        # Initially nothing selected
+        res1 = client.get("/api/whatsapp/groups", headers=headers)
+        assert res1.status_code == 200
+        assert res1.json()["selected_count"] == 0
+        assert len(res1.json()["groups"]) == 3
+
+        # Save 2 selected groups via checkboxes
+        save = client.put(
+            "/api/whatsapp/groups",
+            headers=headers,
+            json={
+                "selected_groups": [
+                    {"group_jid": "111@g.us", "group_name": "MITWPU Support"},
+                    {"group_jid": "333@g.us", "group_name": "SVERI Support"},
+                ]
+            },
+        )
+        assert save.status_code == 200
+        assert save.json()["saved_count"] == 2
+
+        # Re-fetching marks only those 2 as selected
+        res2 = client.get("/api/whatsapp/groups", headers=headers)
+        assert res2.status_code == 200
+        assert res2.json()["selected_count"] == 2
+        by_jid = {g["group_jid"]: g["is_selected"] for g in res2.json()["groups"]}
+        assert by_jid == {"111@g.us": True, "222@g.us": False, "333@g.us": True}
+
+        sel = client.get("/api/whatsapp/groups/selected", headers=headers)
+        assert sel.status_code == 200
+        assert len(sel.json()["selected_groups"]) == 2
+
+
+
 
 

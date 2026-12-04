@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -28,6 +28,23 @@ class User(Base):
     codechef_connected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     codechef_chrome_profile: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class UserAllowedGroup(Base):
+    """WhatsApp groups explicitly selected by a support engineer for bot access."""
+
+    __tablename__ = "user_allowed_groups"
+    __table_args__ = (UniqueConstraint("user_id", "group_jid", name="uq_user_group_jid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    group_jid: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    group_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
 
 
 class SupportOperator(Base):

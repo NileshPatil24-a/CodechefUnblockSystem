@@ -57,6 +57,13 @@ export const api = {
   whatsappStatus: () => request('/api/whatsapp/status'),
   disconnectWhatsApp: (logout = false) =>
     request(`/api/whatsapp/disconnect?logout=${logout}`, { method: 'POST' }),
+  listWhatsAppGroups: () => request('/api/whatsapp/groups'),
+  listSelectedWhatsAppGroups: () => request('/api/whatsapp/groups/selected'),
+  saveWhatsAppGroups: (selected_groups) =>
+    request('/api/whatsapp/groups', {
+      method: 'PUT',
+      body: JSON.stringify({ selected_groups }),
+    }),
 
   // CodeChef Admin login (one login per Chrome profile)
   codechefStatus: () => request('/api/codechef/status'),
