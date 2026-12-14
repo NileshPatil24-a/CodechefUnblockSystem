@@ -1,6 +1,7 @@
 import asyncio
 import shutil
 import sys
+import time
 import zlib
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -69,6 +70,33 @@ async def _run_playwright(coro_fn: Callable[[], Coroutine[Any, Any, Any]]) -> An
     return await coro_fn()
 
 
+def classify_contest_status(payload: Any, *, now_ts: int | None = None) -> str:
+    """Classify a /api/contests/{code} JSON payload as ongoing, ended, upcoming, invalid, or unknown."""
+    if not isinstance(payload, dict):
+        return "unknown"
+    if str(payload.get("status", "")).lower() == "error":
+        return "invalid"
+
+    time_info = payload.get("time")
+    if not isinstance(time_info, dict):
+        return "unknown"
+
+    try:
+        start_ts = int(time_info["start"])
+        end_ts = int(time_info["end"])
+        current_ts = int(time_info.get("current") or now_ts or time.time())
+    except (KeyError, TypeError, ValueError):
+        return "unknown"
+
+    if start_ts <= 0 or end_ts <= 0:
+        return "unknown"
+    if current_ts < start_ts:
+        return "upcoming"
+    if current_ts > end_ts:
+        return "ended"
+    return "ongoing"
+
+
 class CodeChefAutomationService:
     """Handles CodeChef assessment navigation, student lookup, and unblocking."""
 
@@ -78,6 +106,7 @@ class CodeChefAutomationService:
             ("MITJAVA01", "rahul_k"): "blocked",
             ("MITJAVA01", "active_user"): "unblocked",
         }
+        self._mock_contest_phases: dict[str, str] = {}
         self._profile_locks: dict[str, asyncio.Lock] = {}
         self._active_login_browsers: set[str] = set()
 
@@ -236,6 +265,240 @@ class CodeChefAutomationService:
                     perform_unblock=True,
                 )
             )
+
+    async def unblock_across_contests(
+        self,
+        *,
+        contest_codes: list[str],
+        identifiers: list[str] | None = None,
+        student_queries: list[list[str]] | None = None,
+        operator_key: str = "default",
+        profile_dir: str = "",
+        email: str = "",
+        password: str = "",
+        perform_unblock: bool = True,
+        mode_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Check student(s) one by one (username/PRN/roll/name/email) in ongoing assessments only and unblock."""
+        clean_codes = [c.strip().upper() for c in contest_codes if c and c.strip()]
+        normalized_queries: list[list[str]] = []
+        if student_queries:
+            for q in student_queries:
+                cleaned_q = [i.strip() for i in q if i and i.strip()]
+                if cleaned_q:
+                    normalized_queries.append(cleaned_q)
+        if not normalized_queries and identifiers:
+            cleaned_ids = [i.strip() for i in identifiers if i and i.strip()]
+            if cleaned_ids:
+                normalized_queries = [cleaned_ids]
+
+        if not clean_codes:
+            return {
+                "success": False,
+                "status": "no_contests",
+                "matched_username": "",
+                "unblocked_contests": [],
+                "already_unblocked_contests": [],
+                "checked_contests": [],
+                "student_results": [],
+                "message": "No daily contest codes configured.",
+            }
+        if not normalized_queries:
+            return {
+                "success": False,
+                "status": "no_identifier",
+                "matched_username": "",
+                "unblocked_contests": [],
+                "already_unblocked_contests": [],
+                "checked_contests": [],
+                "student_results": [],
+                "message": "No student identifier found.",
+            }
+
+        settings = get_settings()
+        mode = mode_override or settings.codechef_mode
+        if mode != "live":
+            return self._mock_across_contests(clean_codes, normalized_queries, perform_unblock)
+
+        async with self._get_lock(operator_key, profile_dir):
+            return await _run_playwright(
+                lambda: self._live_across_contests(
+                    contest_codes=clean_codes,
+                    student_queries=normalized_queries,
+                    operator_key=operator_key,
+                    profile_dir=profile_dir,
+                    email=email,
+                    password=password,
+                    perform_unblock=perform_unblock,
+                )
+            )
+
+    @staticmethod
+    def _finalize_across_contests_result(
+        *,
+        student_results: list[dict[str, str]],
+        pending_queries: list[list[str]],
+        checked: list[str],
+        ongoing_codes: list[str],
+        skipped_contests: dict[str, str],
+        last_error: str,
+        prefix: str = "",
+    ) -> dict[str, Any]:
+        for q in pending_queries:
+            student_results.append(
+                {
+                    "query": q[0],
+                    "matched_username": "",
+                    "status": "not_found",
+                    "contest_code": "",
+                }
+            )
+
+        unblocked_contests: list[str] = []
+        already_contests: list[str] = []
+        matched_names: list[str] = []
+        for item in student_results:
+            u = item.get("matched_username") or ""
+            c = item.get("contest_code") or ""
+            st = item.get("status") or ""
+            if u and u not in matched_names:
+                matched_names.append(u)
+            if st == "unblocked" and c and c not in unblocked_contests:
+                unblocked_contests.append(c)
+            elif st == "already_unblocked" and c and c not in already_contests:
+                already_contests.append(c)
+
+        display_user = ", ".join(matched_names) if matched_names else (
+            student_results[0]["query"] if student_results else ""
+        )
+        tag = f"{prefix} " if prefix else ""
+
+        if unblocked_contests:
+            return {
+                "success": True,
+                "status": "unblocked",
+                "matched_username": display_user,
+                "unblocked_contests": unblocked_contests,
+                "already_unblocked_contests": already_contests,
+                "checked_contests": checked,
+                "ongoing_contests": ongoing_codes,
+                "skipped_contests": skipped_contests,
+                "student_results": student_results,
+                "message": f"{tag}Unblocked {display_user} in {', '.join(unblocked_contests)}.",
+            }
+        if already_contests:
+            return {
+                "success": True,
+                "status": "already_unblocked",
+                "matched_username": display_user,
+                "unblocked_contests": [],
+                "already_unblocked_contests": already_contests,
+                "checked_contests": checked,
+                "ongoing_contests": ongoing_codes,
+                "skipped_contests": skipped_contests,
+                "student_results": student_results,
+                "message": f"{tag}{display_user} is already unblocked in {', '.join(already_contests)}.",
+            }
+        if last_error:
+            return {
+                "success": False,
+                "status": "failed",
+                "matched_username": display_user,
+                "unblocked_contests": [],
+                "already_unblocked_contests": [],
+                "checked_contests": checked,
+                "ongoing_contests": ongoing_codes,
+                "skipped_contests": skipped_contests,
+                "student_results": student_results,
+                "message": last_error,
+            }
+        missing = ", ".join(item["query"] for item in student_results)
+        return {
+            "success": False,
+            "status": "not_found",
+            "matched_username": "",
+            "unblocked_contests": [],
+            "already_unblocked_contests": [],
+            "checked_contests": checked,
+            "ongoing_contests": ongoing_codes,
+            "skipped_contests": skipped_contests,
+            "student_results": student_results,
+            "message": f"{tag}Could not find {missing} in ongoing contest(s): {', '.join(checked)}.",
+        }
+
+    def _mock_across_contests(
+        self, contest_codes: list[str], student_queries: list[list[str]], perform_unblock: bool
+    ) -> dict[str, Any]:
+        ongoing_codes: list[str] = []
+        skipped_contests: dict[str, str] = {}
+        for code in contest_codes:
+            phase = self._mock_contest_phases.get(code, "ongoing")
+            if phase in ("ended", "upcoming", "invalid"):
+                skipped_contests[code] = phase
+            else:
+                ongoing_codes.append(code)
+
+        if not ongoing_codes:
+            summary = ", ".join(f"{c}: {r}" for c, r in skipped_contests.items())
+            return {
+                "success": False,
+                "status": "no_ongoing_contests",
+                "matched_username": "",
+                "unblocked_contests": [],
+                "already_unblocked_contests": [],
+                "checked_contests": [],
+                "ongoing_contests": [],
+                "skipped_contests": skipped_contests,
+                "student_results": [],
+                "message": f"[MOCK] No ongoing assessment found ({summary}).",
+            }
+
+        pending = list(student_queries)
+        student_results: list[dict[str, str]] = []
+        checked: list[str] = []
+        for code in ongoing_codes:
+            if not pending:
+                break
+            checked.append(code)
+            url = get_assessment_url(code)
+            still_pending: list[list[str]] = []
+            for q in pending:
+                primary = q[0]
+                res = (
+                    self._mock_unblock(code, url, primary)
+                    if perform_unblock
+                    else self._mock_check(code, url, primary)
+                )
+                if res.student_status == "not_found":
+                    still_pending.append(q)
+                    continue
+                if res.before_status == "blocked" and res.after_status == "unblocked":
+                    st = "unblocked"
+                elif res.after_status == "unblocked":
+                    st = "already_unblocked"
+                else:
+                    st = "failed"
+                student_results.append(
+                    {
+                        "query": primary,
+                        "matched_username": res.username or primary,
+                        "status": st,
+                        "contest_code": code,
+                    }
+                )
+            pending = still_pending
+            if not pending:
+                break
+
+        return self._finalize_across_contests_result(
+            student_results=student_results,
+            pending_queries=pending,
+            checked=checked,
+            ongoing_codes=ongoing_codes,
+            skipped_contests=skipped_contests,
+            last_error="",
+            prefix="[MOCK]",
+        )
 
     async def launch_login_browser(
         self,
@@ -614,8 +877,8 @@ class CodeChefAutomationService:
                 else:
                     await context.close()
 
-    async def _find_student_row(self, page: Any, username: str):
-        """Find the exact student row inside the 'Users Participated' table (with 'Is Blocked' column)."""
+    async def _find_student_row(self, page: Any, identifier: str):
+        """Find a student row in 'Users Participated' matching username or Roll No/PRN."""
         scoped_table = page.locator("table:has(th:has-text('Is Blocked'))").first
         if await scoped_table.count() > 0:
             rows = scoped_table.locator("tbody tr")
@@ -623,23 +886,59 @@ class CodeChefAutomationService:
             rows = page.locator("tbody tr, [role='row']")
 
         count = await rows.count()
-        target = username.strip().lower()
+        target = identifier.strip().lower()
         for idx in range(count):
             row = rows.nth(idx)
             try:
-                first_cell = row.locator("td, [role='cell']").first
-                if await first_cell.count() > 0:
-                    cell_text = (await first_cell.inner_text()).strip().lower()
-                    if cell_text == target:
-                        return row
+                cells = row.locator("td, [role='cell']")
+                cell_count = await cells.count()
+                if cell_count == 0:
+                    continue
+                username_text = (await cells.nth(0).inner_text()).strip()
+                roll_text = (await cells.nth(1).inner_text()).strip() if cell_count > 1 else ""
+                if username_text.lower() == target or (roll_text and roll_text.lower() == target):
+                    return row, username_text
             except Exception:
                 continue
 
         if await scoped_table.count() > 0:
-            fallback = scoped_table.locator(f"tbody tr:has-text('{username}')").first
+            fallback = scoped_table.locator(f"tbody tr:has-text('{identifier}')").first
         else:
-            fallback = page.locator(f"tr:has-text('{username}'), [role='row']:has-text('{username}')").first
-        return fallback if await fallback.count() > 0 else None
+            fallback = page.locator(
+                f"tr:has-text('{identifier}'), [role='row']:has-text('{identifier}')"
+            ).first
+        if await fallback.count() > 0:
+            try:
+                u_text = (await fallback.locator("td, [role='cell']").first.inner_text()).strip()
+            except Exception:
+                u_text = identifier
+            return fallback, u_text
+        return None, ""
+
+    async def _resolve_username_from_details_table(self, page: Any, identifier: str) -> str:
+        """Use the bottom 'User Assessments Problem Details' table to map Name/Email/PRN -> Username."""
+        search_inputs = page.locator("input[placeholder*='Type to search' i]")
+        if await search_inputs.count() < 2:
+            return ""
+        details_search = search_inputs.nth(1)
+        try:
+            await details_search.scroll_into_view_if_needed()
+            await details_search.click()
+            await details_search.fill("")
+            await details_search.fill(identifier)
+            await page.keyboard.press("Enter")
+            await page.wait_for_timeout(1200)
+
+            details_table = page.locator("table:has(th:has-text('Email'))").first
+            if await details_table.count() == 0:
+                return ""
+            row = details_table.locator(f"tbody tr:has-text('{identifier}')").first
+            if await row.count() == 0:
+                return ""
+            username_cell = row.locator("td").first
+            return (await username_cell.inner_text()).strip()
+        except Exception:
+            return ""
 
     async def _get_is_blocked_col_index(self, page: Any) -> int:
         try:
@@ -722,6 +1021,331 @@ class CodeChefAutomationService:
         await page.wait_for_timeout(1500)
         return True, ""
 
+    async def _process_loaded_contest_page(
+        self,
+        page: Any,
+        *,
+        assessment_code: str,
+        manage_url: str,
+        identifiers: list[str],
+        perform_unblock: bool,
+    ) -> AutomationResult:
+        row_locator = None
+        matched_username = ""
+
+        for ident in identifiers:
+            searched, search_err = await self._search_student_on_page(page, ident)
+            if not searched:
+                shot = self._artifacts_dir() / f"debug_{assessment_code}_{ident}.png"
+                await page.screenshot(path=str(shot), full_page=True)
+                return AutomationResult(
+                    success=False,
+                    mode="live",
+                    assessment_code=assessment_code,
+                    manage_url=manage_url,
+                    username=ident,
+                    student_status="unknown",
+                    screenshot_path=str(shot),
+                    message=search_err,
+                )
+
+            row_locator, matched_username = await self._find_student_row(page, ident)
+            if row_locator is None:
+                resolved_u = await self._resolve_username_from_details_table(page, ident)
+                if resolved_u:
+                    await self._search_student_on_page(page, resolved_u)
+                    row_locator, matched_username = await self._find_student_row(page, resolved_u)
+            if row_locator is not None:
+                break
+
+        display_user = matched_username or identifiers[0]
+        if row_locator is None:
+            return AutomationResult(
+                success=False,
+                mode="live",
+                assessment_code=assessment_code,
+                manage_url=manage_url,
+                username=display_user,
+                student_status="not_found",
+                before_status="not_found",
+                after_status="not_found",
+                message=f"Student '{display_user}' not found in assessment {assessment_code}.",
+            )
+
+        is_blocked_before, toggle_el = await self._inspect_block_toggle(page, row_locator)
+        before_status = "blocked" if is_blocked_before else "unblocked"
+
+        if not perform_unblock:
+            return AutomationResult(
+                success=True,
+                mode="live",
+                assessment_code=assessment_code,
+                manage_url=manage_url,
+                username=display_user,
+                student_status=before_status,
+                before_status=before_status,
+                after_status=before_status,
+                message=f"Live status for '{display_user}' in {assessment_code}: {before_status}.",
+            )
+
+        if not is_blocked_before:
+            return AutomationResult(
+                success=True,
+                mode="live",
+                assessment_code=assessment_code,
+                manage_url=manage_url,
+                username=display_user,
+                student_status="unblocked",
+                before_status="unblocked",
+                after_status="unblocked",
+                message=f"Student '{display_user}' was already unblocked in {assessment_code}.",
+            )
+
+        try:
+            await toggle_el.scroll_into_view_if_needed()
+        except Exception:
+            pass
+        await toggle_el.click(force=True)
+        await page.wait_for_timeout(800)
+
+        confirm_btn = await self._find_first_locator(
+            page, CODECHEF_SELECTORS["confirm_modal_candidates"]
+        )
+        if confirm_btn is not None:
+            await confirm_btn.click()
+        await page.wait_for_timeout(1500)
+
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_timeout(1800)
+        await self._search_student_on_page(page, display_user)
+        row_after, _ = await self._find_student_row(page, display_user)
+        if row_after is not None:
+            still_blocked, _ = await self._inspect_block_toggle(page, row_after)
+        else:
+            still_blocked = True
+
+        after_status = "blocked" if still_blocked else "unblocked"
+        shot = self._artifacts_dir() / f"verified_{assessment_code}_{display_user}.png"
+        await page.screenshot(path=str(shot), full_page=False)
+
+        return AutomationResult(
+            success=(after_status == "unblocked"),
+            mode="live",
+            assessment_code=assessment_code,
+            manage_url=manage_url,
+            username=display_user,
+            student_status=after_status,
+            before_status=before_status,
+            after_status=after_status,
+            screenshot_path=str(shot),
+            message=(
+                f"Successfully unblocked and verified '{display_user}' in {assessment_code}."
+                if after_status == "unblocked"
+                else f"Clicked unblock toggle for '{display_user}', but switch remained blue/blocked."
+            ),
+        )
+
+    async def _fetch_contest_phases(
+        self, page: Any, contest_codes: list[str]
+    ) -> tuple[dict[str, str], bool]:
+        """Query /api/contests/{code} inside the browser session to detect ongoing vs ended/upcoming assessments."""
+        try:
+            raw_results = await page.evaluate(
+                """async (codes) => {
+                    return await Promise.all(codes.map(async (code) => {
+                        try {
+                            const r = await fetch('/api/contests/' + encodeURIComponent(code));
+                            if (!r.ok) {
+                                return { code, ok: false, payload: null };
+                            }
+                            const data = await r.json();
+                            return { code, ok: true, payload: data };
+                        } catch (e) {
+                            return { code, ok: false, payload: null };
+                        }
+                    }));
+                }""",
+                contest_codes,
+            )
+        except Exception:
+            return {c: "unknown" for c in contest_codes}, False
+
+        phases: dict[str, str] = {}
+        logged_in = False
+        now_ts = int(time.time())
+        for item in raw_results or []:
+            code = str(item.get("code", "")).upper()
+            payload = item.get("payload") if item.get("ok") else None
+            if isinstance(payload, dict):
+                user_obj = payload.get("user")
+                if isinstance(user_obj, dict) and user_obj.get("username"):
+                    logged_in = True
+            phases[code] = classify_contest_status(payload, now_ts=now_ts)
+        return phases, logged_in
+
+    async def _live_across_contests(
+        self,
+        *,
+        contest_codes: list[str],
+        student_queries: list[list[str]],
+        operator_key: str,
+        profile_dir: str,
+        email: str,
+        password: str,
+        perform_unblock: bool,
+    ) -> dict[str, Any]:
+        from playwright.async_api import async_playwright
+
+        settings = get_settings()
+        checked: list[str] = []
+        last_error = ""
+        ongoing_codes: list[str] = []
+        skipped_contests: dict[str, str] = {}
+        pending = list(student_queries)
+        student_results: list[dict[str, str]] = []
+
+        async with async_playwright() as p:
+            browser, context, is_cdp = await self._open_context(p, operator_key, profile_dir)
+            page = None
+            try:
+                page = await context.new_page()
+                page.set_default_timeout(settings.codechef_timeout_ms)
+
+                # Load a lightweight CodeChef page once so we can inspect all uploaded contest timings
+                # without opening every /manage/{code} page.
+                base_url = "https://www.codechef.com/contests"
+                await page.goto(base_url, wait_until="domcontentloaded")
+                await page.wait_for_timeout(1500)
+
+                phases, api_logged_in = await self._fetch_contest_phases(page, contest_codes)
+                if not api_logged_in and await self._needs_login(page):
+                    logged_in, login_msg = await self._attempt_auto_login(
+                        page, base_url, email, password
+                    )
+                    if not logged_in:
+                        return {
+                            "success": False,
+                            "status": "login_required",
+                            "matched_username": "",
+                            "unblocked_contests": [],
+                            "already_unblocked_contests": [],
+                            "checked_contests": [],
+                            "ongoing_contests": [],
+                            "skipped_contests": {},
+                            "student_results": [],
+                            "message": login_msg,
+                        }
+                    phases, _ = await self._fetch_contest_phases(page, contest_codes)
+
+                unknown_codes: list[str] = []
+                for code in contest_codes:
+                    phase = phases.get(code, "unknown")
+                    if phase == "ongoing":
+                        ongoing_codes.append(code)
+                    elif phase in ("ended", "upcoming", "invalid"):
+                        skipped_contests[code] = phase
+                    else:
+                        unknown_codes.append(code)
+
+                candidate_codes = ongoing_codes + unknown_codes
+                if not candidate_codes:
+                    summary = ", ".join(f"{c}: {r}" for c, r in skipped_contests.items())
+                    return {
+                        "success": False,
+                        "status": "no_ongoing_contests",
+                        "matched_username": "",
+                        "unblocked_contests": [],
+                        "already_unblocked_contests": [],
+                        "checked_contests": [],
+                        "ongoing_contests": [],
+                        "skipped_contests": skipped_contests,
+                        "student_results": [],
+                        "message": f"No ongoing assessment found among uploaded contest codes ({summary}).",
+                    }
+
+                for code in candidate_codes:
+                    if not pending:
+                        break
+                    checked.append(code)
+                    manage_url = get_assessment_url(code)
+                    await page.goto(manage_url, wait_until="domcontentloaded")
+                    await page.wait_for_timeout(1800)
+
+                    if await self._needs_login(page):
+                        logged_in, login_msg = await self._attempt_auto_login(
+                            page, manage_url, email, password
+                        )
+                        if not logged_in:
+                            return {
+                                "success": False,
+                                "status": "login_required",
+                                "matched_username": "",
+                                "unblocked_contests": [],
+                                "already_unblocked_contests": [],
+                                "checked_contests": checked,
+                                "ongoing_contests": ongoing_codes,
+                                "skipped_contests": skipped_contests,
+                                "student_results": student_results,
+                                "message": login_msg,
+                            }
+
+                    still_pending: list[list[str]] = []
+                    for q in pending:
+                        res = await self._process_loaded_contest_page(
+                            page,
+                            assessment_code=code,
+                            manage_url=manage_url,
+                            identifiers=q,
+                            perform_unblock=perform_unblock,
+                        )
+                        if res.student_status == "not_found":
+                            still_pending.append(q)
+                            continue
+                        if res.student_status == "unknown":
+                            last_error = res.message or last_error
+                            still_pending.append(q)
+                            continue
+
+                        if res.success and res.before_status == "blocked" and res.after_status == "unblocked":
+                            st = "unblocked"
+                        elif res.success and res.after_status == "unblocked":
+                            st = "already_unblocked"
+                        else:
+                            st = "failed"
+                            last_error = res.message or last_error
+
+                        student_results.append(
+                            {
+                                "query": q[0],
+                                "matched_username": res.username or q[0],
+                                "status": st,
+                                "contest_code": code,
+                            }
+                        )
+                    pending = still_pending
+                    # Stop opening remaining ongoing assessments once every student has been found
+                    if not pending:
+                        break
+            finally:
+                if is_cdp:
+                    if page is not None:
+                        try:
+                            await page.close()
+                        except Exception:
+                            pass
+                    await browser.close()
+                else:
+                    await context.close()
+
+        return self._finalize_across_contests_result(
+            student_results=student_results,
+            pending_queries=pending,
+            checked=checked,
+            ongoing_codes=ongoing_codes,
+            skipped_contests=skipped_contests,
+            last_error=last_error,
+        )
+
     async def _live_search_or_unblock(
         self,
         *,
@@ -761,106 +1385,12 @@ class CodeChefAutomationService:
                             message=login_msg,
                         )
 
-                searched, search_err = await self._search_student_on_page(page, username)
-                if not searched:
-                    shot = self._artifacts_dir() / f"debug_{assessment_code}_{username}.png"
-                    await page.screenshot(path=str(shot), full_page=True)
-                    return AutomationResult(
-                        success=False,
-                        mode="live",
-                        assessment_code=assessment_code,
-                        manage_url=manage_url,
-                        username=username,
-                        student_status="unknown",
-                        screenshot_path=str(shot),
-                        message=search_err,
-                    )
-
-                row_locator = await self._find_student_row(page, username)
-                if row_locator is None:
-                    return AutomationResult(
-                        success=False,
-                        mode="live",
-                        assessment_code=assessment_code,
-                        manage_url=manage_url,
-                        username=username,
-                        student_status="not_found",
-                        before_status="not_found",
-                        after_status="not_found",
-                        message=f"Student '{username}' not found in assessment {assessment_code}.",
-                    )
-
-                is_blocked_before, toggle_el = await self._inspect_block_toggle(page, row_locator)
-                before_status = "blocked" if is_blocked_before else "unblocked"
-
-                if not perform_unblock:
-                    return AutomationResult(
-                        success=True,
-                        mode="live",
-                        assessment_code=assessment_code,
-                        manage_url=manage_url,
-                        username=username,
-                        student_status=before_status,
-                        before_status=before_status,
-                        after_status=before_status,
-                        message=f"Live status for '{username}' in {assessment_code}: {before_status}.",
-                    )
-
-                if not is_blocked_before:
-                    return AutomationResult(
-                        success=True,
-                        mode="live",
-                        assessment_code=assessment_code,
-                        manage_url=manage_url,
-                        username=username,
-                        student_status="unblocked",
-                        before_status="unblocked",
-                        after_status="unblocked",
-                        message=f"Student '{username}' was already unblocked in {assessment_code}.",
-                    )
-
-                try:
-                    await toggle_el.scroll_into_view_if_needed()
-                except Exception:
-                    pass
-                await toggle_el.click(force=True)
-                await page.wait_for_timeout(800)
-
-                confirm_btn = await self._find_first_locator(
-                    page, CODECHEF_SELECTORS["confirm_modal_candidates"]
-                )
-                if confirm_btn is not None:
-                    await confirm_btn.click()
-                await page.wait_for_timeout(1500)
-
-                await page.reload(wait_until="domcontentloaded")
-                await page.wait_for_timeout(1800)
-                await self._search_student_on_page(page, username)
-                row_after = await self._find_student_row(page, username)
-                if row_after is not None:
-                    still_blocked, _ = await self._inspect_block_toggle(page, row_after)
-                else:
-                    still_blocked = True
-
-                after_status = "blocked" if still_blocked else "unblocked"
-                shot = self._artifacts_dir() / f"verified_{assessment_code}_{username}.png"
-                await page.screenshot(path=str(shot), full_page=False)
-
-                return AutomationResult(
-                    success=(after_status == "unblocked"),
-                    mode="live",
+                return await self._process_loaded_contest_page(
+                    page,
                     assessment_code=assessment_code,
                     manage_url=manage_url,
-                    username=username,
-                    student_status=after_status,
-                    before_status=before_status,
-                    after_status=after_status,
-                    screenshot_path=str(shot),
-                    message=(
-                        f"Successfully unblocked and verified '{username}' in {assessment_code}."
-                        if after_status == "unblocked"
-                        else f"Clicked unblock toggle for '{username}', but switch remained blue/blocked."
-                    ),
+                    identifiers=[username],
+                    perform_unblock=perform_unblock,
                 )
             finally:
                 if is_cdp:

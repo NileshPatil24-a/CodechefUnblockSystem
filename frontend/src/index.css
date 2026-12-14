@@ -35,16 +35,21 @@ body {
   align-items: center;
   justify-content: center;
   padding: 24px;
+  background-image: linear-gradient(rgba(10, 24, 52, 0.36), rgba(10, 24, 52, 0.46)), url('/login-bg.jpg');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 .auth-card {
   width: 100%;
   max-width: 410px;
-  background: var(--surface-card);
-  border: 1px solid var(--border);
+  background: rgba(236, 245, 255, 0.9);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.85);
   border-radius: 22px;
   padding: 30px;
-  box-shadow: var(--shadow-out);
+  box-shadow: 0 20px 45px rgba(6, 20, 48, 0.42);
 }
 
 .auth-title {
@@ -219,6 +224,12 @@ body {
   top: 20px;
   left: 24px;
   z-index: 10;
+  background: rgba(236, 245, 255, 0.88);
+  backdrop-filter: blur(10px);
+  padding: 8px 16px 8px 8px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 10px 25px rgba(6, 20, 48, 0.28);
 }
 
 .page-body {

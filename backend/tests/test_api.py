@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 
 TEST_DB = Path(__file__).resolve().parent / "test_codechef_ops.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
+os.environ["CODECHEF_MODE"] = "mock"
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["OPENAI_API_KEY"] = ""
 
 from app.database import Base, engine, init_db  # noqa: E402
 from main import app  # noqa: E402
@@ -195,64 +198,6 @@ def test_codechef_one_login_per_chrome(monkeypatch):
         assert disc.json()["has_credentials"] is False
 
 
-def test_temporary_codechef_test_unblock_endpoint(monkeypatch):
-    from app.automation.codechef import AutomationResult
-    from app.routers import codechef_connect
-
-    async def fake_verify_or_login(*, operator_key: str, username: str, password: str, profile_dir: str = "", mode_override=None):
-        return {
-            "success": True,
-            "connected": True,
-            "mode": "mock",
-            "username": username,
-            "profile_dir": profile_dir,
-            "message": "OK",
-        }
-
-    async def fake_unblock_and_verify(**kwargs):
-        assert kwargs["mode_override"] == "live"
-        assert kwargs["assessment_code"] == "MITJAVA01"
-        assert kwargs["username"] == "madhura1"
-        return AutomationResult(
-            success=True,
-            mode="live",
-            assessment_code="MITJAVA01",
-            manage_url="https://www.codechef.com/manage/MITJAVA01?tab=assessment_users",
-            username="madhura1",
-            student_status="unblocked",
-            before_status="blocked",
-            after_status="unblocked",
-            message="Successfully unblocked and verified 'madhura1' in MITJAVA01.",
-        )
-
-    monkeypatch.setattr(codechef_connect.codechef_service, "verify_or_login", fake_verify_or_login)
-    monkeypatch.setattr(codechef_connect.codechef_service, "unblock_and_verify", fake_unblock_and_verify)
-
-    with TestClient(app) as client:
-        reg = client.post(
-            "/api/auth/register",
-            json={"mobile_number": "9158244041", "password": "secret"},
-        ).json()
-        headers = {"Authorization": f"Bearer {reg['access_token']}"}
-
-        client.post(
-            "/api/codechef/connect",
-            headers=headers,
-            json={"codechef_username": "nileshpatil123", "codechef_password": "pw"},
-        )
-
-        res = client.post(
-            "/api/codechef/test-unblock",
-            headers=headers,
-            json={"assessment_code": "MITJAVA01", "username": "madhura1", "action": "unblock"},
-        )
-        assert res.status_code == 200
-        body = res.json()
-        assert body["success"] is True
-        assert body["before_status"] == "blocked"
-        assert body["after_status"] == "unblocked"
-
-
 def test_whatsapp_group_checkbox_access_selection(monkeypatch):
     from app.routers import whatsapp_connect
 
@@ -329,6 +274,279 @@ def test_daily_contest_codes_textarea_save_and_fetch():
         assert fetched.status_code == 200
         assert fetched.json()["count"] == 3
         assert fetched.json()["contest_codes"] == ["MITJAVA01", "SVFYMCAJAVA", "RCPIT01"]
+
+
+def test_incoming_selected_group_auto_unblock_and_quoted_reply(monkeypatch):
+    from app.routers import codechef_connect, whatsapp
+
+    sent_replies: list[dict] = []
+
+    async def fake_verify_or_login(*, operator_key: str, username: str, password: str, profile_dir: str = "", mode_override=None):
+        return {"success": True, "connected": True, "mode": "mock", "username": username, "profile_dir": profile_dir, "message": "OK"}
+
+    async def fake_send_message(self, operator_key: str, chat_id: str, text: str, quoted_message_id: str = ""):
+        sent_replies.append(
+            {
+                "operator_key": operator_key,
+                "chat_id": chat_id,
+                "text": text,
+                "quoted_message_id": quoted_message_id,
+            }
+        )
+        return {"sent": True, "message_id": "reply-001"}
+
+    monkeypatch.setattr(codechef_connect.codechef_service, "verify_or_login", fake_verify_or_login)
+    monkeypatch.setattr(whatsapp.WhatsAppGatewayClient, "send_message", fake_send_message)
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        # Save CodeChef login, allowed group, and daily contest codes
+        client.post(
+            "/api/codechef/connect",
+            headers=headers,
+            json={"codechef_username": "nileshpatil123", "codechef_password": "pw"},
+        )
+        client.put(
+            "/api/whatsapp/groups",
+            headers=headers,
+            json={"selected_groups": [{"group_jid": "mitwpu@g.us", "group_name": "MITWPU Support"}]},
+        )
+        client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": "MITJAVA01\nSVFYMCAJAVA"},
+        )
+
+        # Unselected group must be ignored
+        ignored = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "please unblock nilesh123",
+                "sender": "919999999999@c.us",
+                "sender_name": "Teacher",
+                "is_group": True,
+                "group_name": "Random Group",
+                "group_id": "other@g.us",
+                "message_id": "msg-ignore-1",
+            },
+        )
+        assert ignored.status_code == 200
+        assert ignored.json()["handled"] is False
+        assert ignored.json()["reason"] == "group_not_selected"
+
+        # Selected group unblock request -> unblocks and replies directly to teacher message
+        ok = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "user get restricted please unblock id: nilesh123",
+                "sender": "919999999999@c.us",
+                "sender_name": "Prof. Patil",
+                "is_group": True,
+                "group_name": "MITWPU Support",
+                "group_id": "mitwpu@g.us",
+                "message_id": "msg-teacher-99",
+            },
+        )
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["handled"] is True
+        assert body["status"] == "unblocked"
+        assert body["reply_sent"] is True
+        assert "I have unblocked nilesh123" in body["reply"]
+        assert "Please ask for refresh" in body["reply"]
+        assert len(sent_replies) == 1
+        assert sent_replies[0]["quoted_message_id"] == "msg-teacher-99"
+        assert sent_replies[0]["chat_id"] == "mitwpu@g.us"
+
+        # Duplicate message_id must be skipped
+        dup = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "user get restricted please unblock id: nilesh123",
+                "sender": "919999999999@c.us",
+                "sender_name": "Prof. Patil",
+                "is_group": True,
+                "group_name": "MITWPU Support",
+                "group_id": "mitwpu@g.us",
+                "message_id": "msg-teacher-99",
+            },
+        )
+        assert dup.json()["handled"] is False
+        assert dup.json()["reason"] == "duplicate_message_id"
+
+
+def test_contest_codes_auto_delete_after_24_hours():
+    from datetime import datetime, timedelta, timezone
+    from app.database import SessionLocal
+    from app.models import UserContestCode
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        save = client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": "OLDCODE01\nFRESH02"},
+        )
+        assert save.status_code == 200
+        assert save.json()["expires_in_hours"] == 24
+        assert save.json()["expires_at"] is not None
+
+        # Backdate OLDCODE01 to 25 hours ago
+        db = SessionLocal()
+        try:
+            old_row = db.query(UserContestCode).filter(UserContestCode.contest_code == "OLDCODE01").first()
+            old_row.updated_at = datetime.now(timezone.utc) - timedelta(hours=25)
+            db.commit()
+        finally:
+            db.close()
+
+        fetched = client.get("/api/codechef/contest-codes", headers=headers)
+        assert fetched.status_code == 200
+        assert fetched.json()["contest_codes"] == ["FRESH02"]
+        assert fetched.json()["count"] == 1
+
+
+def test_classify_contest_status_timings():
+    from app.automation.codechef import classify_contest_status
+
+    assert (
+        classify_contest_status(
+            {"status": "success", "time": {"start": 1000, "end": 2000, "current": 1500}}
+        )
+        == "ongoing"
+    )
+    assert (
+        classify_contest_status(
+            {"status": "success", "time": {"start": 1000, "end": 2000, "current": 2500}}
+        )
+        == "ended"
+    )
+    assert (
+        classify_contest_status(
+            {"status": "success", "time": {"start": 1000, "end": 2000, "current": 900}}
+        )
+        == "upcoming"
+    )
+    assert (
+        classify_contest_status(
+            {"status": "error", "message": "Please check contest code. No such contest exists."}
+        )
+        == "invalid"
+    )
+    assert classify_contest_status(None) == "unknown"
+
+
+def test_ongoing_assessment_filtering_skips_ended_and_stops_after_unblock(monkeypatch):
+    from app.routers import codechef_connect, whatsapp
+
+    sent_replies: list[dict] = []
+
+    async def fake_verify_or_login(*, operator_key: str, username: str, password: str, profile_dir: str = "", mode_override=None):
+        return {"success": True, "connected": True, "mode": "mock", "username": username, "profile_dir": profile_dir, "message": "OK"}
+
+    async def fake_send_message(self, operator_key: str, chat_id: str, text: str, quoted_message_id: str = ""):
+        sent_replies.append({"text": text, "quoted_message_id": quoted_message_id})
+        return {"sent": True, "message_id": "reply-002"}
+
+    monkeypatch.setattr(codechef_connect.codechef_service, "verify_or_login", fake_verify_or_login)
+    monkeypatch.setattr(whatsapp.WhatsAppGatewayClient, "send_message", fake_send_message)
+    monkeypatch.setattr(
+        whatsapp.codechef_service,
+        "_mock_contest_phases",
+        {
+            "ENDED01": "ended",
+            "UPCOMING01": "upcoming",
+            "MITJAVA01": "ongoing",
+            "ONGOING02": "ongoing",
+        },
+    )
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        client.post(
+            "/api/codechef/connect",
+            headers=headers,
+            json={"codechef_username": "nileshpatil123", "codechef_password": "pw"},
+        )
+        client.put(
+            "/api/whatsapp/groups",
+            headers=headers,
+            json={"selected_groups": [{"group_jid": "mitwpu@g.us", "group_name": "MITWPU Support"}]},
+        )
+        client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": "ENDED01\nUPCOMING01\nMITJAVA01\nONGOING02"},
+        )
+
+        res = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "please unblock nilesh123",
+                "sender": "919999999999@c.us",
+                "sender_name": "Prof. Patil",
+                "is_group": True,
+                "group_name": "MITWPU Support",
+                "group_id": "mitwpu@g.us",
+                "message_id": "msg-ongoing-1",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "unblocked"
+        # Ended/upcoming were skipped; ONGOING02 was NOT opened after finding student in MITJAVA01
+        assert body["checked_contests"] == ["MITJAVA01"]
+        assert body["ongoing_contests"] == ["MITJAVA01", "ONGOING02"]
+        assert body["skipped_contests"] == {"ENDED01": "ended", "UPCOMING01": "upcoming"}
+        assert "MITJAVA01" in body["reply"]
+
+        # When all saved contest codes are ended/upcoming, open zero assessments
+        client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": "ENDED01\nUPCOMING01"},
+        )
+        res2 = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "please unblock nilesh123",
+                "sender": "919999999999@c.us",
+                "sender_name": "Prof. Patil",
+                "is_group": True,
+                "group_name": "MITWPU Support",
+                "group_id": "mitwpu@g.us",
+                "message_id": "msg-ongoing-2",
+            },
+        )
+        assert res2.status_code == 200
+        body2 = res2.json()
+        assert body2["status"] == "no_ongoing_contests"
+        assert body2["checked_contests"] == []
+        assert body2["ongoing_contests"] == []
+        assert "No ongoing assessment" in body2["reply"]
+
+
+
 
 
 

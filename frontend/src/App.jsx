@@ -25,6 +25,7 @@ export default function App() {
 
   const [contestText, setContestText] = useState('');
   const [savedContestCodes, setSavedContestCodes] = useState([]);
+  const [contestExpiresAt, setContestExpiresAt] = useState('');
   const [contestSaving, setContestSaving] = useState(false);
   const [contestMsg, setContestMsg] = useState('');
   const [contestErr, setContestErr] = useState('');
@@ -35,12 +36,6 @@ export default function App() {
   const [ccBusy, setCcBusy] = useState(false);
   const [ccMsg, setCcMsg] = useState('');
   const [ccErr, setCcErr] = useState('');
-
-  const [testCode, setTestCode] = useState('MITJAVA01');
-  const [testUser, setTestUser] = useState('');
-  const [testBusy, setTestBusy] = useState(false);
-  const [testResult, setTestResult] = useState(null);
-  const [testErr, setTestErr] = useState('');
 
   useEffect(() => {
     const token = getToken();
@@ -93,12 +88,28 @@ export default function App() {
         if (active) {
           setContestText(res.raw_text || '');
           setSavedContestCodes(res.contest_codes || []);
+          setContestExpiresAt(res.expires_at || '');
         }
       })
       .catch(() => {});
 
+    const refreshCodes = setInterval(() => {
+      api
+        .getContestCodes()
+        .then((res) => {
+          if (!active) return;
+          setSavedContestCodes(res.contest_codes || []);
+          setContestExpiresAt(res.expires_at || '');
+          if ((res.contest_codes || []).length === 0) {
+            setContestText((prev) => (prev ? '' : prev));
+          }
+        })
+        .catch(() => {});
+    }, 300000);
+
     return () => {
       active = false;
+      clearInterval(refreshCodes);
     };
   }, [user]);
 
@@ -194,7 +205,8 @@ export default function App() {
       const res = await api.saveContestCodes(contestText);
       setContestText(res.raw_text || '');
       setSavedContestCodes(res.contest_codes || []);
-      setContestMsg(`Saved ${res.saved_count} contest code(s) for today.`);
+      setContestExpiresAt(res.expires_at || '');
+      setContestMsg(`Saved ${res.saved_count} contest code(s). They will auto-delete after 24 hours.`);
     } catch (err) {
       setContestErr(err.message);
     } finally {
@@ -324,20 +336,6 @@ export default function App() {
     }
   }
 
-  async function handleTestUnblock(action) {
-    setTestErr('');
-    setTestResult(null);
-    setTestBusy(true);
-    try {
-      const res = await api.testUnblockStudent(testCode, testUser, action);
-      setTestResult(res);
-    } catch (err) {
-      setTestErr(err.message);
-    } finally {
-      setTestBusy(false);
-    }
-  }
-
   function handleLogout() {
     setToken('');
     setUser(null);
@@ -350,6 +348,7 @@ export default function App() {
     setGroupsVisible(true);
     setContestText('');
     setSavedContestCodes([]);
+    setContestExpiresAt('');
     setContestMsg('');
     setContestErr('');
     setCcState(null);
@@ -634,7 +633,10 @@ export default function App() {
                   Today&apos;s Contest Codes
                 </h3>
                 <div style={{ color: 'var(--muted)', fontSize: '0.86rem' }}>
-                  Enter daily CodeChef contest codes for your colleges (one per line).
+                  Enter daily CodeChef contest codes for your colleges (one per line). Searches ongoing assessments only. Auto-deletes after 24 hours
+                  {contestExpiresAt
+                    ? ` (clears at ${new Date(contestExpiresAt).toLocaleString()})`
+                    : ''}.
                 </div>
               </div>
               <span className="badge badge-gray">
@@ -797,76 +799,6 @@ export default function App() {
                   {ccBusy ? 'Connecting...' : 'Save & Connect CodeChef'}
                 </button>
               </form>
-            )}
-          </div>
-
-          <div className="card" style={{ marginTop: 20 }}>
-            <div className="row-between">
-              <div>
-                <h2 style={{ margin: '0 0 4px' }}>Test Student Unblock (Temporary)</h2>
-                <div style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>
-                  Enter assessment code and student username to check and unblock the blue toggle live.
-                </div>
-              </div>
-              <span className="badge badge-amber">test only</span>
-            </div>
-
-            {testErr && <div className="error-box" style={{ marginTop: 14 }}>{testErr}</div>}
-
-            <div style={{ marginTop: 16 }}>
-              <div className="field">
-                <label>Assessment Code</label>
-                <input
-                  placeholder="e.g. MITJAVA01"
-                  value={testCode}
-                  onChange={(e) => setTestCode(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label>Student CodeChef Username</label>
-                <input
-                  placeholder="e.g. madhura1"
-                  value={testUser}
-                  onChange={(e) => setTestUser(e.target.value)}
-                />
-              </div>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={testBusy || !testCode.trim() || !testUser.trim()}
-                  onClick={() => handleTestUnblock('check')}
-                >
-                  {testBusy ? 'Running...' : 'Check Status'}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ width: 'auto', padding: '9px 18px' }}
-                  disabled={testBusy || !testCode.trim() || !testUser.trim()}
-                  onClick={() => handleTestUnblock('unblock')}
-                >
-                  {testBusy ? 'Running...' : 'Check & Unblock Student'}
-                </button>
-              </div>
-            </div>
-
-            {testResult && (
-              <div style={{ marginTop: 16 }}>
-                <div
-                  style={{
-                    color: testResult.success ? 'var(--green)' : 'var(--red)',
-                    fontWeight: 700,
-                    marginBottom: 6,
-                  }}
-                >
-                  {testResult.message}
-                </div>
-                <div style={{ color: 'var(--muted)', fontSize: '0.86rem' }}>
-                  Status: <strong>{testResult.student_status}</strong> (before:{' '}
-                  {testResult.before_status || '-'} → after: {testResult.after_status || '-'})
-                </div>
-              </div>
             )}
           </div>
         </main>

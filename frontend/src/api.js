@@ -81,9 +81,4 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ raw_text }),
     }),
-  testUnblockStudent: (assessment_code, username, action = 'unblock') =>
-    request('/api/codechef/test-unblock', {
-      method: 'POST',
-      body: JSON.stringify({ assessment_code, username, action }),
-    }),
 };

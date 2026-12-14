@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -7,6 +8,11 @@ from app.automation.codechef import codechef_service
 from app.database import get_db
 from app.models import User, UserContestCode, get_assessment_url
 from app.services.auth import get_current_user
+from app.services.contest_codes import (
+    CONTEST_CODE_TTL_HOURS,
+    _as_utc,
+    get_active_contest_codes,
+)
 from app.services.secrets import decrypt_secret, encrypt_secret
 
 router = APIRouter(prefix="/api/codechef", tags=["CodeChef Login"])
@@ -19,12 +25,6 @@ class CodeChefCredentialsPayload(BaseModel):
 
 class ContestCodesPayload(BaseModel):
     raw_text: str = ""
-
-
-class CodeChefTestUnblockPayload(BaseModel):
-    assessment_code: str = Field(min_length=2, max_length=64)
-    username: str = Field(min_length=1, max_length=120)
-    action: str = "unblock"  # "check" | "unblock"
 
 
 def _profile_key(user: User) -> str:
@@ -145,25 +145,31 @@ async def disconnect_codechef(
     )
 
 
+def _serialize_contest_codes(rows: list[UserContestCode]) -> dict:
+    codes = [r.contest_code for r in rows]
+    expires_at = None
+    if rows:
+        earliest = min(_as_utc(r.updated_at) for r in rows)
+        expires_at = (earliest + timedelta(hours=CONTEST_CODE_TTL_HOURS)).isoformat()
+    return {
+        "contest_codes": codes,
+        "raw_text": "\n".join(codes),
+        "count": len(codes),
+        "saved_count": len(codes),
+        "expires_in_hours": CONTEST_CODE_TTL_HOURS,
+        "expires_at": expires_at,
+        "manage_urls": [get_assessment_url(c) for c in codes],
+    }
+
+
 @router.get("/contest-codes")
 def get_contest_codes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return daily contest codes entered by this support engineer."""
-    rows = (
-        db.query(UserContestCode)
-        .filter(UserContestCode.user_id == current_user.id)
-        .order_by(UserContestCode.id.asc())
-        .all()
-    )
-    codes = [r.contest_code for r in rows]
-    return {
-        "contest_codes": codes,
-        "raw_text": "\n".join(codes),
-        "count": len(codes),
-        "manage_urls": [get_assessment_url(c) for c in codes],
-    }
+    """Return active contest codes (automatically deleting entries older than 24 hours)."""
+    rows = get_active_contest_codes(db, current_user.id)
+    return _serialize_contest_codes(rows)
 
 
 @router.put("/contest-codes")
@@ -172,7 +178,7 @@ def save_contest_codes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Save daily contest codes (one per line) for this support engineer."""
+    """Save daily contest codes (one per line) with a 24-hour auto-expiry."""
     tokens = re.split(r"[\r\n,;\s]+", payload.raw_text or "")
     seen: set[str] = set()
     codes: list[str] = []
@@ -187,50 +193,5 @@ def save_contest_codes(
         db.add(UserContestCode(user_id=current_user.id, contest_code=code))
     db.commit()
 
-    return {
-        "saved_count": len(codes),
-        "contest_codes": codes,
-        "raw_text": "\n".join(codes),
-        "manage_urls": [get_assessment_url(c) for c in codes],
-    }
-
-
-@router.post("/test-unblock")
-async def test_codechef_unblock(
-    payload: CodeChefTestUnblockPayload,
-    current_user: User = Depends(get_current_user),
-):
-    """Temporary live test endpoint: check if a student is blocked and unblock them."""
-    if not current_user.codechef_username or not current_user.codechef_password_enc:
-        raise HTTPException(
-            status_code=400,
-            detail="Save your CodeChef username and password first.",
-        )
-
-    profile_key = _profile_key(current_user)
-    password = decrypt_secret(current_user.codechef_password_enc)
-    code = payload.assessment_code.strip().upper()
-    student = payload.username.strip()
-
-    if payload.action == "check":
-        result = await codechef_service.search_student_and_check_status(
-            assessment_code=code,
-            username=student,
-            operator_key=profile_key,
-            profile_dir=current_user.codechef_chrome_profile,
-            email=current_user.codechef_username,
-            password=password,
-            mode_override="live",
-        )
-    else:
-        result = await codechef_service.unblock_and_verify(
-            assessment_code=code,
-            username=student,
-            operator_key=profile_key,
-            profile_dir=current_user.codechef_chrome_profile,
-            email=current_user.codechef_username,
-            password=password,
-            mode_override="live",
-        )
-
-    return result.to_dict()
+    rows = get_active_contest_codes(db, current_user.id)
+    return _serialize_contest_codes(rows)
