@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
@@ -5,16 +6,21 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.config import BASE_DIR
 
 
-KEY_FILE = BASE_DIR / ".secret.key"
+def _key_file() -> Path:
+    data_dir = os.getenv("APP_DATA_DIR", "").strip()
+    base = Path(data_dir) if data_dir else BASE_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    return base / ".secret.key"
 
 
 @lru_cache
 def _get_fernet() -> Fernet:
-    if KEY_FILE.exists():
-        key = KEY_FILE.read_bytes().strip()
+    key_file = _key_file()
+    if key_file.exists():
+        key = key_file.read_bytes().strip()
     else:
         key = Fernet.generate_key()
-        KEY_FILE.write_bytes(key)
+        key_file.write_bytes(key)
     return Fernet(key)
 
 

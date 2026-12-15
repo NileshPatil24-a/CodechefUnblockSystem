@@ -1,0 +1,65 @@
+services:
+  gateway:
+    image: ghcr.io/${GHCR_OWNER}/codechef-ops-gateway:${IMAGE_TAG:-latest}
+    container_name: codechef-whatsapp-gateway
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      GATEWAY_PORT: "3001"
+      BACKEND_URL: "http://backend:8000"
+      WA_HEADLESS: "true"
+      CHROME_PATH: "/usr/bin/chromium"
+    volumes:
+      - whatsapp_auth:/app/.wwebjs_auth
+      - whatsapp_cache:/app/.wwebjs_cache
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  backend:
+    image: ghcr.io/${GHCR_OWNER}/codechef-ops-backend:${IMAGE_TAG:-latest}
+    container_name: codechef-backend
+    restart: unless-stopped
+    shm_size: "1gb"
+    depends_on:
+      gateway:
+        condition: service_started
+    environment:
+      APP_DATA_DIR: "/app/data"
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/codechef_ops.db}
+      WHATSAPP_GATEWAY_URL: "http://gateway:3001"
+      CODECHEF_MODE: ${CODECHEF_MODE:-live}
+      CODECHEF_HEADLESS: ${CODECHEF_HEADLESS:-true}
+      CODECHEF_CHROME_USER_DATA_DIR: "/app/data/playwright_profiles/default"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    volumes:
+      - backend_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    image: ghcr.io/${GHCR_OWNER}/codechef-ops-frontend:${IMAGE_TAG:-latest}
+    container_name: codechef-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+
+volumes:
+  backend_data:
+  whatsapp_auth:
+  whatsapp_cache:

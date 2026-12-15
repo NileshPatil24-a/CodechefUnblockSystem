@@ -13,21 +13,28 @@ from app.config import BASE_DIR
 from app.database import get_db
 from app.models import User
 
-JWT_KEY_FILE = BASE_DIR / ".jwt.secret"
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_DAYS = 7
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _jwt_key_file() -> Path:
+    data_dir = os.getenv("APP_DATA_DIR", "").strip()
+    base = Path(data_dir) if data_dir else BASE_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    return base / ".jwt.secret"
+
+
 def _get_jwt_secret() -> str:
     env_secret = os.getenv("JWT_SECRET_KEY", "").strip()
     if env_secret:
         return env_secret
-    if JWT_KEY_FILE.exists():
-        return JWT_KEY_FILE.read_text(encoding="utf-8").strip()
+    key_file = _jwt_key_file()
+    if key_file.exists():
+        return key_file.read_text(encoding="utf-8").strip()
     secret = os.urandom(32).hex()
-    JWT_KEY_FILE.write_text(secret, encoding="utf-8")
+    key_file.write_text(secret, encoding="utf-8")
     return secret
 
 

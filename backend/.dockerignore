@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+playwright_profiles/
+automation_artifacts/
+*.db
+*.sqlite*
+.env
+.secret.key
+.jwt.secret
