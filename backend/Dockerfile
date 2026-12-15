@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -6,10 +6,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Base runtime tools & libraries needed by Playwright's bundled driver
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install Python dependencies first for better layer caching
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
-    && playwright install chromium --with-deps \
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install Chromium + OS dependencies using module invocation
+RUN python -m playwright install chromium --with-deps \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . .
