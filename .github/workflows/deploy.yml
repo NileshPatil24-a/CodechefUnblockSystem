@@ -27,7 +27,7 @@ jobs:
       - name: Install backend dependencies & run pytest
         working-directory: backend
         run: |
-          pip install --no-cache-dir -r requirements.txt
+          pip install -r requirements.txt
           pytest tests/test_api.py -v
 
       - name: Set up Node.js 20
