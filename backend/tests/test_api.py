@@ -11,14 +11,17 @@ os.environ["GEMINI_API_KEY"] = ""
 os.environ["OPENAI_API_KEY"] = ""
 
 from app.database import Base, engine, init_db  # noqa: E402
+from app.routers.whatsapp import _clear_seen_messages  # noqa: E402
 from main import app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def reset_db():
+    _clear_seen_messages()
     Base.metadata.drop_all(bind=engine)
     init_db()
     yield
+    _clear_seen_messages()
     Base.metadata.drop_all(bind=engine)
 
 
@@ -382,6 +385,11 @@ def test_incoming_selected_group_auto_unblock_and_quoted_reply(monkeypatch):
         assert dup.json()["handled"] is False
         assert dup.json()["reason"] == "duplicate_message_id"
 
+        # Verify no student/unblock tables are persisted in the database
+        from sqlalchemy import inspect
+        tables = set(inspect(engine).get_table_names())
+        assert tables == {"users", "user_allowed_groups", "user_contest_codes"}
+
 
 def test_contest_codes_auto_delete_after_24_hours():
     from datetime import datetime, timedelta, timezone
@@ -465,6 +473,15 @@ def test_ongoing_assessment_filtering_skips_ended_and_stops_after_unblock(monkey
     monkeypatch.setattr(whatsapp.WhatsAppGatewayClient, "send_message", fake_send_message)
     monkeypatch.setattr(
         whatsapp.codechef_service,
+        "_mock_registry",
+        {
+            ("MITJAVA01", "nilesh123"): "blocked",
+            ("MITJAVA01", "rahul_k"): "blocked",
+            ("MITJAVA01", "active_user"): "unblocked",
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp.codechef_service,
         "_mock_contest_phases",
         {
             "ENDED01": "ended",
@@ -544,6 +561,92 @@ def test_ongoing_assessment_filtering_skips_ended_and_stops_after_unblock(monkey
         assert body2["checked_contests"] == []
         assert body2["ongoing_contests"] == []
         assert "No ongoing assessment" in body2["reply"]
+
+
+def test_multiple_students_checked_one_by_one_in_ongoing_assessments(monkeypatch):
+    from app.routers import codechef_connect, whatsapp
+
+    sent_replies: list[dict] = []
+
+    async def fake_verify_or_login(*, operator_key: str, username: str, password: str, profile_dir: str = "", mode_override=None):
+        return {"success": True, "connected": True, "mode": "mock", "username": username, "profile_dir": profile_dir, "message": "OK"}
+
+    async def fake_send_message(self, operator_key: str, chat_id: str, text: str, quoted_message_id: str = ""):
+        sent_replies.append({"text": text, "quoted_message_id": quoted_message_id})
+        return {"sent": True, "message_id": "reply-003"}
+
+    monkeypatch.setattr(codechef_connect.codechef_service, "verify_or_login", fake_verify_or_login)
+    monkeypatch.setattr(whatsapp.WhatsAppGatewayClient, "send_message", fake_send_message)
+    monkeypatch.setattr(
+        whatsapp.codechef_service,
+        "_mock_registry",
+        {
+            ("MITJAVA01", "nilesh123"): "blocked",
+            ("MITJAVA01", "rahul_k"): "blocked",
+            ("MITJAVA01", "active_user"): "unblocked",
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp.codechef_service,
+        "_mock_contest_phases",
+        {
+            "ENDED99": "ended",
+            "MITJAVA01": "ongoing",
+            "ONGOING02": "ongoing",
+        },
+    )
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"mobile_number": "9158244041", "password": "secret"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        client.post(
+            "/api/codechef/connect",
+            headers=headers,
+            json={"codechef_username": "nileshpatil123", "codechef_password": "pw"},
+        )
+        client.put(
+            "/api/whatsapp/groups",
+            headers=headers,
+            json={"selected_groups": [{"group_jid": "mitwpu@g.us", "group_name": "MITWPU Support"}]},
+        )
+        client.put(
+            "/api/codechef/contest-codes",
+            headers=headers,
+            json={"raw_text": "ENDED99\nMITJAVA01\nONGOING02"},
+        )
+
+        # Teacher sends multiple usernames in one message -> checks each one by one in ongoing assessments only
+        res = client.post(
+            "/api/whatsapp/incoming",
+            json={
+                "operator_key": "9158244041",
+                "message": "please unblock nilesh123, rahul_k, active_user",
+                "sender": "919999999999@c.us",
+                "sender_name": "Prof. Patil",
+                "is_group": True,
+                "group_name": "MITWPU Support",
+                "group_id": "mitwpu@g.us",
+                "message_id": "msg-multi-1",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "unblocked"
+        assert body["skipped_contests"] == {"ENDED99": "ended"}
+        # All 3 matched in MITJAVA01, so ONGOING02 was not opened
+        assert body["checked_contests"] == ["MITJAVA01"]
+        by_query = {s["query"]: s for s in body["student_results"]}
+        assert by_query["nilesh123"]["status"] == "unblocked"
+        assert by_query["rahul_k"]["status"] == "unblocked"
+        assert by_query["active_user"]["status"] == "already_unblocked"
+        assert "Unblocked: nilesh123 (MITJAVA01), rahul_k (MITJAVA01)" in body["reply"]
+        assert "Already unblocked: active_user (MITJAVA01)" in body["reply"]
+        assert "Please ask them to refresh." in body["reply"]
+
 
 
 

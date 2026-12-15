@@ -28,7 +28,7 @@ async def connect_whatsapp(current_user: User = Depends(get_current_user)):
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"WhatsApp gateway is not running on port 3001: {exc}",
+            detail=f"WhatsApp gateway is not running on port 3001 ({_format_exc(exc)}).",
         ) from exc
 
 
@@ -62,7 +62,7 @@ async def disconnect_whatsapp(logout: bool = False, current_user: User = Depends
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"WhatsApp gateway is not running on port 3001: {exc}",
+            detail=f"WhatsApp gateway is not running on port 3001 ({_format_exc(exc)}).",
         ) from exc
 
 
@@ -85,14 +85,25 @@ def list_selected_groups(
     }
 
 
+def _format_exc(exc: Exception) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
 @router.get("/groups")
 async def list_whatsapp_groups(
+    refresh: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Fetch all WhatsApp groups from the user's connected phone and mark selected ones."""
     try:
-        raw_groups = await WhatsAppGatewayClient().get_groups(current_user.mobile_number)
+        client = WhatsAppGatewayClient()
+        raw_groups = await (
+            client.get_groups(current_user.mobile_number, refresh=True)
+            if refresh
+            else client.get_groups(current_user.mobile_number)
+        )
     except httpx.HTTPStatusError as exc:
         detail = "WhatsApp must be connected (ready) before loading groups."
         try:
@@ -103,7 +114,7 @@ async def list_whatsapp_groups(
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"WhatsApp gateway is unreachable: {exc}",
+            detail=f"WhatsApp gateway is unreachable ({_format_exc(exc)}).",
         ) from exc
 
     saved_jids = {

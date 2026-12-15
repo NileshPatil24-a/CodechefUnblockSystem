@@ -8,6 +8,35 @@ const { Client, LocalAuth } = require('whatsapp-web.js');
 
 const PORT = Number(process.env.GATEWAY_PORT || 3001);
 const BACKEND_URL = (process.env.BACKEND_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+const AUTH_WATCHDOG_MS = 25000;
+const CHROME_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function resolveChromeExecutable() {
+    const candidates = [
+        process.env.CHROME_PATH,
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        process.env.LOCALAPPDATA
+            ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe')
+            : '',
+        '/usr/bin/google-chrome',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser',
+    ].filter(Boolean);
+    return candidates.find((p) => fs.existsSync(p));
+}
+
+function clearStaleLockfile(operatorKey) {
+    const lockPath = path.join(getSessionDir(operatorKey), 'lockfile');
+    try {
+        if (fs.existsSync(lockPath)) {
+            fs.unlinkSync(lockPath);
+        }
+    } catch (_) {
+        // Ignore if actively held by another process
+    }
+}
 
 const app = express();
 app.use(cors());
@@ -96,35 +125,122 @@ async function startOperatorSession(operatorKey) {
     return startTask;
 }
 
-async function _startOperatorSessionImpl(operatorKey) {
+async function fastFetchGroups(client) {
+    if (client.pupPage) {
+        try {
+            const directGroups = await client.pupPage.evaluate(() => {
+                const collections = window.require && window.require('WAWebCollections');
+                const chatModel = collections && collections.Chat;
+                if (!chatModel || typeof chatModel.getModelsArray !== 'function') {
+                    return null;
+                }
+                const chats = chatModel.getModelsArray();
+                const out = [];
+                for (const c of chats) {
+                    const jid = c?.id?._serialized || c?.id?.$1 || '';
+                    if (!c?.isGroup && !String(jid).endsWith('@g.us')) continue;
+                    if (!jid) continue;
+                    out.push({
+                        group_jid: String(jid),
+                        group_name: c?.formattedTitle || c?.name || c?.contact?.name || 'Unnamed Group',
+                        participants_count: Number(c?.groupMetadata?.participants?.length || 0),
+                    });
+                }
+                return out;
+            });
+            if (Array.isArray(directGroups)) {
+                return directGroups;
+            }
+        } catch (_) {
+            // Fall back to standard whatsapp-web.js getChats()
+        }
+    }
+
+    const chats = await client.getChats();
+    return chats
+        .filter((chat) => chat.isGroup)
+        .map((chat) => ({
+            group_jid: chat.id?._serialized || '',
+            group_name: chat.name || 'Unnamed Group',
+            participants_count: Array.isArray(chat.participants) ? chat.participants.length : 0,
+        }));
+}
+
+async function refreshGroupsCache(record) {
+    if (!record || record.status !== 'ready') return [];
+    if (record.groupsFetchPromise) {
+        return record.groupsFetchPromise;
+    }
+    record.groupsFetchPromise = fastFetchGroups(record.client)
+        .then((groups) => {
+            record.cachedGroups = groups;
+            record.groupsUpdatedAt = Date.now();
+            return groups;
+        })
+        .finally(() => {
+            record.groupsFetchPromise = null;
+        });
+    return record.groupsFetchPromise;
+}
+
+function clearAuthWatchdog(record) {
+    if (record?.authWatchdog) {
+        clearTimeout(record.authWatchdog);
+        record.authWatchdog = null;
+    }
+}
+
+async function _startOperatorSessionImpl(operatorKey, retryCount = 0) {
     const existing = sessions.get(operatorKey);
     if (existing && ['initializing', 'qr_ready', 'authenticated', 'ready'].includes(existing.status)) {
         return getPublicSessionState(operatorKey);
     }
     if (existing) {
+        clearAuthWatchdog(existing);
         try {
             await existing.client.destroy();
         } catch (_) {
             // ignore cleanup errors on stale client
         }
         sessions.delete(operatorKey);
-        await sleep(400);
+        await sleep(250);
+    }
+
+    clearStaleLockfile(operatorKey);
+    const chromeExecutable = resolveChromeExecutable();
+    const puppeteerOpts = {
+        headless: process.env.WA_HEADLESS !== 'false',
+        protocolTimeout: 180000,
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-default-apps',
+            '--disable-sync',
+            '--no-first-run',
+            '--mute-audio',
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-hang-monitor',
+            '--disable-ipc-flooding-protection',
+            '--disable-popup-blocking',
+            '--disable-features=TranslateUI',
+        ],
+    };
+    if (chromeExecutable) {
+        puppeteerOpts.executablePath = chromeExecutable;
     }
 
     const client = new Client({
         authStrategy: new LocalAuth({ clientId: operatorKey, rmMaxRetries: 6 }),
         authTimeoutMs: 120000,
         qrMaxRetries: 5,
-        puppeteer: {
-            headless: process.env.WA_HEADLESS !== 'false',
-            protocolTimeout: 180000,
-            args: [
-                '--no-sandbox',
-                '--disable-setuid-sandbox',
-                '--disable-dev-shm-usage',
-                '--disable-gpu',
-            ],
-        },
+        userAgent: CHROME_UA,
+        puppeteer: puppeteerOpts,
     });
 
     const record = {
@@ -135,6 +251,11 @@ async function _startOperatorSessionImpl(operatorKey) {
         qrDataUrl: null,
         lastError: '',
         updatedAt: new Date().toISOString(),
+        cachedGroups: null,
+        groupsUpdatedAt: 0,
+        groupsFetchPromise: null,
+        authWatchdog: null,
+        retryCount,
     };
     sessions.set(operatorKey, record);
     await notifyBackendSessionEvent(operatorKey, 'initializing');
@@ -145,6 +266,7 @@ async function _startOperatorSessionImpl(operatorKey) {
 
     client.on('qr', async (qr) => {
         try {
+            clearAuthWatchdog(record);
             record.status = 'qr_ready';
             record.qrDataUrl = await QRCode.toDataURL(qr);
             record.lastError = '';
@@ -163,10 +285,32 @@ async function _startOperatorSessionImpl(operatorKey) {
         record.lastError = '';
         record.updatedAt = new Date().toISOString();
         console.log(`[${operatorKey}] WhatsApp authenticated.`);
+        clearAuthWatchdog(record);
+        record.authWatchdog = setTimeout(async () => {
+            if (record.status !== 'authenticated') return;
+            console.warn(`[${operatorKey}] Stuck in 'authenticated' for ${AUTH_WATCHDOG_MS / 1000}s; resetting.`);
+            record.status = 'error';
+            record.lastError = 'WhatsApp Web stalled after authentication. Retrying...';
+            record.updatedAt = new Date().toISOString();
+            try {
+                await record.client.destroy();
+            } catch (_) {
+                // ignore cleanup errors
+            }
+            if (record.retryCount < 1) {
+                sessions.delete(operatorKey);
+                await sleep(300);
+                _startOperatorSessionImpl(operatorKey, record.retryCount + 1).catch(() => {});
+                return;
+            }
+            record.lastError = 'WhatsApp Web stalled after authentication. Click Connect WhatsApp to retry.';
+            await notifyBackendSessionEvent(operatorKey, 'error');
+        }, AUTH_WATCHDOG_MS);
         await notifyBackendSessionEvent(operatorKey, 'authenticated');
     });
 
     client.on('ready', async () => {
+        clearAuthWatchdog(record);
         const wid = client.info?.wid?.user || '';
         record.status = 'ready';
         record.phoneNumber = wid;
@@ -175,9 +319,12 @@ async function _startOperatorSessionImpl(operatorKey) {
         record.updatedAt = new Date().toISOString();
         console.log(`[${operatorKey}] WhatsApp ready (number: ${wid || 'unknown'}).`);
         await notifyBackendSessionEvent(operatorKey, 'ready', wid);
+        // Pre-warm groups cache in background so clicking "Show All WhatsApp Groups" is instant
+        refreshGroupsCache(record).catch(() => {});
     });
 
     client.on('auth_failure', async (msg) => {
+        clearAuthWatchdog(record);
         record.status = 'error';
         record.lastError = `Auth failure: ${msg}`;
         record.updatedAt = new Date().toISOString();
@@ -186,8 +333,10 @@ async function _startOperatorSessionImpl(operatorKey) {
     });
 
     client.on('disconnected', async (reason) => {
+        clearAuthWatchdog(record);
         record.status = 'disconnected';
         record.qrDataUrl = null;
+        record.cachedGroups = null;
         record.lastError = String(reason || '');
         record.updatedAt = new Date().toISOString();
         console.log(`[${operatorKey}] Disconnected:`, reason);
@@ -259,6 +408,7 @@ async function _startOperatorSessionImpl(operatorKey) {
     });
 
     client.initialize().catch(async (err) => {
+        clearAuthWatchdog(record);
         record.status = 'error';
         record.lastError = String(err);
         record.updatedAt = new Date().toISOString();
@@ -272,6 +422,7 @@ async function _startOperatorSessionImpl(operatorKey) {
 async function stopOperatorSession(operatorKey, logout = false) {
     const record = sessions.get(operatorKey);
     if (record) {
+        clearAuthWatchdog(record);
         try {
             if (logout && record.status === 'ready') {
                 await record.client.logout();
@@ -339,15 +490,13 @@ app.get('/sessions/:operatorKey/groups', async (req, res) => {
         });
     }
     try {
-        const chats = await record.client.getChats();
-        const groups = chats
-            .filter((chat) => chat.isGroup)
-            .map((chat) => ({
-                group_jid: chat.id?._serialized || '',
-                group_name: chat.name || 'Unnamed Group',
-                participants_count: Array.isArray(chat.participants) ? chat.participants.length : 0,
-            }));
-        res.json({ groups });
+        const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+        const cacheFresh = Array.isArray(record.cachedGroups) && (Date.now() - record.groupsUpdatedAt) < 30000;
+        if (!forceRefresh && cacheFresh) {
+            return res.json({ groups: record.cachedGroups, cached: true });
+        }
+        const groups = await refreshGroupsCache(record);
+        res.json({ groups, cached: false });
     } catch (err) {
         res.status(500).json({ error: String(err) });
     }
@@ -391,7 +540,7 @@ app.post('/sessions/:operatorKey/send', async (req, res) => {
 });
 
 async function fetchRegisteredOperatorKeys() {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
         try {
             const resp = await fetch(`${BACKEND_URL}/api/whatsapp/registered-keys`);
             if (resp.ok) {
@@ -403,7 +552,7 @@ async function fetchRegisteredOperatorKeys() {
         } catch (_) {
             // Backend may still be starting
         }
-        await sleep(1000);
+        await sleep(500);
     }
     return null;
 }
@@ -418,7 +567,7 @@ async function resumePairedSessions() {
             if (entry.isDirectory() && entry.name.startsWith('session-')) {
                 const operatorKey = entry.name.slice('session-'.length);
                 if (!operatorKey) continue;
-                if (registeredKeys && !registeredKeys.has(operatorKey)) {
+                if (registeredKeys ? !registeredKeys.has(operatorKey) : !/^\d{7,15}$/.test(operatorKey)) {
                     console.log(`[${operatorKey}] Skipping unregistered leftover session folder.`);
                     continue;
                 }
@@ -428,7 +577,7 @@ async function resumePairedSessions() {
                 } catch (err) {
                     console.error(`[${operatorKey}] Auto-resume failed:`, err);
                 }
-                await sleep(1500);
+                await sleep(200);
             }
         }
     } catch (err) {
@@ -446,6 +595,7 @@ process.on('unhandledRejection', async (reason) => {
             const key = match[1];
             const rec = sessions.get(key);
             if (rec) {
+                clearAuthWatchdog(rec);
                 try {
                     await rec.client.destroy();
                 } catch (_) {
@@ -460,11 +610,12 @@ process.on('unhandledRejection', async (reason) => {
         return;
     }
 
-    if (msg.includes('auth timeout')) {
+    if (msg.includes('auth timeout') || msg.includes('ready timeout')) {
         for (const [key, rec] of sessions.entries()) {
-            if (rec.status === 'initializing') {
+            if (rec.status === 'initializing' || rec.status === 'authenticated') {
+                clearAuthWatchdog(rec);
                 rec.status = 'error';
-                rec.lastError = 'WhatsApp Web timed out loading (auth timeout). Click Connect to retry.';
+                rec.lastError = `WhatsApp Web timed out loading (${msg}). Click Connect to retry.`;
                 rec.updatedAt = new Date().toISOString();
                 notifyBackendSessionEvent(key, 'error');
             }

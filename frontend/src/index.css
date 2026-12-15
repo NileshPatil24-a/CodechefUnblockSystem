@@ -431,3 +431,76 @@ body {
 .code-chip:hover {
   text-decoration: underline;
 }
+
+@media (max-width: 640px) {
+  .auth-shell {
+    flex-direction: column;
+    justify-content: flex-start;
+    padding: 16px 14px 28px;
+  }
+
+  .auth-corner-brand {
+    position: static;
+    align-self: flex-start;
+    margin-bottom: 18px;
+  }
+
+  .auth-card {
+    padding: 22px 18px;
+    border-radius: 18px;
+  }
+
+  .topbar {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .logo-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+  }
+
+  .brand-name {
+    font-size: 0.96rem;
+  }
+
+  .page-body {
+    margin: 16px auto;
+    padding: 0 12px 24px;
+  }
+
+  .card {
+    padding: 18px 16px;
+    border-radius: 18px;
+  }
+
+  .field input,
+  .contest-textarea {
+    font-size: 16px;
+  }
+
+  .btn-row {
+    gap: 8px;
+  }
+
+  .btn-row .btn,
+  .btn-row .btn-secondary {
+    flex: 1 1 auto;
+    min-height: 42px;
+    text-align: center;
+  }
+
+  .qr-wrap {
+    justify-content: center;
+  }
+
+  .qr-box img {
+    width: min(210px, 65vw);
+    height: auto;
+  }
+
+  .group-item {
+    padding: 10px 12px;
+  }
+}

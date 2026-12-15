@@ -141,11 +141,6 @@ class CodeChefAutomationService:
             target.mkdir(parents=True, exist_ok=True)
             return str(target)
 
-    def _artifacts_dir(self) -> Path:
-        path = BASE_DIR / "automation_artifacts"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
     async def verify_or_login(
         self,
         *,
@@ -841,21 +836,16 @@ class CodeChefAutomationService:
                         page, manage_url, email, password
                     )
                     if not logged_in:
-                        screenshot_file = self._artifacts_dir() / f"{assessment_code}_{operator_key}_login.png"
-                        await page.screenshot(path=str(screenshot_file), full_page=False)
                         return {
                             "success": False,
                             "mode": "live",
                             "assessment_code": assessment_code,
                             "manage_url": manage_url,
                             "current_url": page.url,
-                            "screenshot_path": str(screenshot_file),
                             "message": login_msg,
                         }
 
                 current_url = page.url
-                screenshot_file = self._artifacts_dir() / f"{assessment_code}_{operator_key}.png"
-                await page.screenshot(path=str(screenshot_file), full_page=False)
 
                 return {
                     "success": True,
@@ -863,7 +853,6 @@ class CodeChefAutomationService:
                     "assessment_code": assessment_code,
                     "manage_url": manage_url,
                     "current_url": current_url,
-                    "screenshot_path": str(screenshot_file),
                     "message": f"Opened {current_url}",
                 }
             finally:
@@ -1036,8 +1025,6 @@ class CodeChefAutomationService:
         for ident in identifiers:
             searched, search_err = await self._search_student_on_page(page, ident)
             if not searched:
-                shot = self._artifacts_dir() / f"debug_{assessment_code}_{ident}.png"
-                await page.screenshot(path=str(shot), full_page=True)
                 return AutomationResult(
                     success=False,
                     mode="live",
@@ -1045,7 +1032,6 @@ class CodeChefAutomationService:
                     manage_url=manage_url,
                     username=ident,
                     student_status="unknown",
-                    screenshot_path=str(shot),
                     message=search_err,
                 )
 
@@ -1125,8 +1111,6 @@ class CodeChefAutomationService:
             still_blocked = True
 
         after_status = "blocked" if still_blocked else "unblocked"
-        shot = self._artifacts_dir() / f"verified_{assessment_code}_{display_user}.png"
-        await page.screenshot(path=str(shot), full_page=False)
 
         return AutomationResult(
             success=(after_status == "unblocked"),
@@ -1137,7 +1121,6 @@ class CodeChefAutomationService:
             student_status=after_status,
             before_status=before_status,
             after_status=after_status,
-            screenshot_path=str(shot),
             message=(
                 f"Successfully unblocked and verified '{display_user}' in {assessment_code}."
                 if after_status == "unblocked"

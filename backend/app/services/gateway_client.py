@@ -44,9 +44,13 @@ class WhatsAppGatewayClient:
             resp.raise_for_status()
             return resp.json()
 
-    async def get_groups(self, operator_key: str) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(f"{self.base_url}/sessions/{operator_key}/groups")
+    async def get_groups(self, operator_key: str, refresh: bool = False) -> list[dict[str, Any]]:
+        params = {"refresh": "1"} if refresh else None
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.get(
+                f"{self.base_url}/sessions/{operator_key}/groups",
+                params=params,
+            )
             resp.raise_for_status()
             return resp.json().get("groups", [])
 

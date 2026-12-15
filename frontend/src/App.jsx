@@ -125,7 +125,7 @@ export default function App() {
       } catch (_) {
         // ignore transient poll error
       }
-    }, 2500);
+    }, 1200);
 
     return () => clearInterval(timer);
   }, [user, waState]);
@@ -133,17 +133,17 @@ export default function App() {
   useEffect(() => {
     if (!user || waState?.status !== 'ready') return;
     if (waGroups.length > 0 || groupsLoading) return;
-    handleLoadGroups(true);
+    handleLoadGroups(true, false);
   }, [user, waState?.status]);
 
-  async function handleLoadGroups(silent = false) {
+  async function handleLoadGroups(silent = false, refresh = false) {
     if (!silent) {
       setGroupsErr('');
       setGroupsMsg('');
     }
     setGroupsLoading(true);
     try {
-      const res = await api.listWhatsAppGroups();
+      const res = await api.listWhatsAppGroups(refresh);
       setWaGroups(res.groups || []);
       const selected = (res.groups || [])
         .filter((g) => g.is_selected)
@@ -522,7 +522,7 @@ export default function App() {
                 type="button"
                 className="btn btn-secondary"
                 disabled={groupsLoading || !isConnected}
-                onClick={() => handleLoadGroups(false)}
+                onClick={() => handleLoadGroups(false, waGroups.length > 0)}
               >
                 {groupsLoading
                   ? 'Loading Groups...'

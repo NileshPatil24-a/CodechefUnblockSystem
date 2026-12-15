@@ -34,7 +34,7 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """Create database tables if they do not exist and apply lightweight column upgrades."""
+    """Create active tables and remove any legacy unblocked-user / unused tables."""
     from sqlalchemy import inspect, text
     from app import models  # noqa: F401
 
@@ -60,21 +60,19 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN codechef_chrome_profile VARCHAR(255) NOT NULL DEFAULT ''")
                 )
-    if "support_operators" in tables:
-        op_cols = {col["name"] for col in inspector.get_columns("support_operators")}
+
+    # Drop legacy tables that stored unblocked student records or unused demo data
+    legacy_tables = (
+        "unblock_requests",
+        "audit_logs",
+        "auto_unblock_activities",
+        "whatsapp_groups",
+        "assessments",
+        "colleges",
+        "support_operators",
+    )
+    existing_legacy = [t for t in legacy_tables if t in tables]
+    if existing_legacy:
         with engine.begin() as conn:
-            if "codechef_email" not in op_cols:
-                conn.execute(
-                    text("ALTER TABLE support_operators ADD COLUMN codechef_email VARCHAR(180) NOT NULL DEFAULT ''")
-                )
-            if "codechef_password_enc" not in op_cols:
-                conn.execute(
-                    text("ALTER TABLE support_operators ADD COLUMN codechef_password_enc TEXT NOT NULL DEFAULT ''")
-                )
-    if "unblock_requests" in tables:
-        cols = {col["name"] for col in inspector.get_columns("unblock_requests")}
-        if "agent_trace" not in cols:
-            with engine.begin() as conn:
-                conn.execute(
-                    text("ALTER TABLE unblock_requests ADD COLUMN agent_trace TEXT NOT NULL DEFAULT '[]'")
-                )
+            for tbl in existing_legacy:
+                conn.execute(text(f'DROP TABLE IF EXISTS "{tbl}"'))

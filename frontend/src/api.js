@@ -57,7 +57,8 @@ export const api = {
   whatsappStatus: () => request('/api/whatsapp/status'),
   disconnectWhatsApp: (logout = false) =>
     request(`/api/whatsapp/disconnect?logout=${logout}`, { method: 'POST' }),
-  listWhatsAppGroups: () => request('/api/whatsapp/groups'),
+  listWhatsAppGroups: (refresh = false) =>
+    request(refresh ? '/api/whatsapp/groups?refresh=1' : '/api/whatsapp/groups'),
   listSelectedWhatsAppGroups: () => request('/api/whatsapp/groups/selected'),
   saveWhatsAppGroups: (selected_groups) =>
     request('/api/whatsapp/groups', {
